@@ -32,13 +32,13 @@ export const SplashScreen: React.FC<SplashScreenProps> = ({ onComplete }) => {
         </h1>
         <div className="flex items-center gap-2 mt-1.5 font-mono text-[11px] text-[#ac3400] font-bold tracking-widest uppercase">
           <span className="w-2 h-2 rounded-full bg-[#ac3400] animate-pulse"></span>
-          <span>DISPATCH & OPERATOR TERMINAL</span>
+          <span>PERSONAL AI COMPANION</span>
         </div>
       </div>
 
       {/* Archival Edition Footer */}
       <div className="absolute bottom-10 font-mono text-[10px] text-[#76777c] font-bold uppercase tracking-wider">
-        SYS.01 // SUPABASE AUTHENTICATED GATEWAY
+        SECURE CLOUD AUTHENTICATION
       </div>
     </div>
   );

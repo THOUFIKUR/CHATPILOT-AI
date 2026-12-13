@@ -841,7 +841,9 @@ export const AuthView: React.FC<AuthViewProps> = ({
                 </p>
               </div>
             </div>
-            <DownloadAppButton onClick={() => setIsDownloadOpen(true)} label="Get App" />
+            {!isNativeApp() && (
+              <DownloadAppButton onClick={() => setIsDownloadOpen(true)} label="Get App" />
+            )}
           </div>
 
           {/* Center 3D Cute Robot Character with Floating Icons */}

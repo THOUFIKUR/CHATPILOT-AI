@@ -354,7 +354,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ user, onLogout, onRe
         <div>
           <div className="flex items-center gap-2 font-mono text-[10px] text-[#ac3400] uppercase font-bold tracking-widest mb-1">
             <span className="w-2.5 h-2.5 rounded-full bg-[#ac3400]"></span>
-            <span>SYSTEM // ACCOUNT & ACTIVE DEVICE POLICIES</span>
+            <span>ACCOUNT & DEVICE SETTINGS</span>
           </div>
           <h1 className="font-serif text-2xl md:text-3xl font-bold tracking-tight text-[#1b1c1a]">
             Settings & Operator Profile

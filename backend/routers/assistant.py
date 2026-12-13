@@ -130,6 +130,8 @@ async def send_chat(
         prompt=user_prompt,
         context_refs=refs,
         attachments=req.attachments or [],
+        provider=req.provider,
+        model=req.model,
         owner_id=current_user.id,
         owner_name=current_user.name or "User",
         db=db,

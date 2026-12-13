@@ -261,6 +261,8 @@ class AssistantService:
         prompt: str,
         context_refs: List[Dict[str, Any]] = None,
         attachments: Optional[List[Dict[str, Any]]] = None,
+        provider: Optional[str] = None,
+        model: Optional[str] = None,
         owner_id: str = "",
         owner_name: str = "User",
         db=None,
@@ -347,7 +349,7 @@ class AssistantService:
             t_name = re.sub(r"^(contact|new|add|create)\s+", "", t_name, flags=re.I).strip()
             phone_m = re.search(r"(\+?\d[\d\s\-]{8,15}\d)", prompt)
             t_phone = phone_m.group(1).replace(" ", "").replace("-", "") if phone_m else ""
-            if t_name:
+            if t_name and t_phone:
                 tool_action_name = "add_contact"
                 tool_execution_result = await connectors_service.execute_tool(
                     "add_contact",
@@ -361,6 +363,65 @@ class AssistantService:
                     owner_id=owner_id,
                     db=client,
                 )
+            else:
+                tool_action_name = "add_contact_needs_details"
+                tool_execution_result = {
+                    "needs_details": True,
+                    "missing": [
+                        field for field, val in [("display_name", t_name), ("phone_with_country_code", t_phone)] if not val
+                    ],
+                    "message": "Ask the user for the missing contact name and/or international phone number (e.g. +91... or +966...) before creating the contact.",
+                }
+
+        elif any(w in lower_prompt for w in ["add group", "create group", "new group"]):
+            grp_m = re.search(r"(?:add|create|new)\s+group\s+([A-Za-z0-9_\u0600-\u06FF\s\-]+?)(?:\s+(?:with|auto|reply)|\s*$)", prompt, re.IGNORECASE)
+            g_name = grp_m.group(1).strip() if grp_m else ""
+            if g_name:
+                try:
+                    grp_row = {
+                        "id": str(uuid.uuid4()),
+                        "owner_id": owner_id,
+                        "group_name": g_name,
+                        "auto_reply_enabled": False,
+                        "reply_mode": "approval",
+                    }
+                    g_res = client.table("chatpilot_groups").insert(grp_row).execute()
+                    tool_action_name = "add_group"
+                    tool_execution_result = {"success": True, "group": (g_res.data or [grp_row])[0]}
+                except Exception as grp_err:
+                    tool_action_name = "add_group"
+                    tool_execution_result = {"success": False, "error": str(grp_err)}
+            else:
+                tool_action_name = "add_group_needs_details"
+                tool_execution_result = {
+                    "needs_details": True,
+                    "missing": ["group_name"],
+                    "message": "Ask the user for the exact WhatsApp group name they want to add.",
+                }
+
+        elif any(w in lower_prompt for w in ["remember", "add memory", "save memory", "never call"]):
+            all_c = []
+            try:
+                c_res = client.table("contacts").select("id, display_name").eq("owner_id", owner_id).execute()
+                all_c = c_res.data or []
+            except Exception:
+                pass
+            matched_c = next((c for c in all_c if (c.get("display_name") or "").lower().strip() in lower_prompt and len((c.get("display_name") or "").strip()) >= 2), None)
+            if matched_c:
+                try:
+                    mem_row = {
+                        "id": str(uuid.uuid4()),
+                        "owner_id": owner_id,
+                        "contact_id": matched_c["id"],
+                        "memory_type": "instruction",
+                        "content": prompt.strip(),
+                    }
+                    client.table("contact_memory").insert(mem_row).execute()
+                    tool_action_name = "add_contact_memory"
+                    tool_execution_result = {"success": True, "contact": matched_c["display_name"], "memory": prompt.strip()}
+                except Exception as mem_err:
+                    tool_action_name = "add_contact_memory"
+                    tool_execution_result = {"success": False, "error": str(mem_err)}
 
         elif any(w in lower_prompt for w in ["auto reply", "auto-reply", "autoreply", "select", "disable", "enable", "turn on", "turn off"]):
             all_c = []
@@ -458,23 +519,36 @@ class AssistantService:
         try:
             c_res = (
                 client.table("contacts")
-                .select("id, display_name, is_selected, auto_reply_enabled, reply_mode, preferred_language")
+                .select("id, display_name, phone_e164, is_selected, auto_reply_enabled, reply_mode, preferred_language")
                 .eq("owner_id", owner_id)
                 .execute()
             )
-            if c_res.data:
-                all_contacts = c_res.data
-                total_cnt = len(all_contacts)
-                selected_contacts = [c["display_name"] for c in all_contacts if c.get("is_selected")]
-                auto_reply_contacts = [c["display_name"] for c in all_contacts if c.get("auto_reply_enabled")]
-                sample_names = [c["display_name"] for c in all_contacts[:20]]
-                db_stats_text = (
-                    f"DATABASE & CONTACT REGISTRY:\n"
-                    f"- Total Contacts in Database: {total_cnt}\n"
-                    f"- Selected Contacts for Auto-Reply ({len(selected_contacts)}): {', '.join(selected_contacts) if selected_contacts else 'None'}\n"
-                    f"- Contacts with Auto-Reply Enabled: {', '.join(auto_reply_contacts) if auto_reply_contacts else 'None'}\n"
-                    f"- Sample Contacts: {', '.join(sample_names)}\n"
-                )
+            g_res = (
+                client.table("chatpilot_groups")
+                .select("id, group_name, auto_reply_enabled, reply_mode")
+                .eq("owner_id", owner_id)
+                .execute()
+            )
+            all_contacts = c_res.data or []
+            all_groups = g_res.data or []
+            selected_contacts = [c["display_name"] for c in all_contacts if c.get("is_selected")]
+            auto_reply_contacts = [c["display_name"] for c in all_contacts if c.get("auto_reply_enabled")]
+            sample_contacts = [
+                f"{c['display_name']} ({c.get('phone_e164') or 'no-phone'}, {c.get('reply_mode') or 'approval'})"
+                for c in all_contacts[:30]
+            ]
+            group_names = [
+                f"{g.get('group_name')} ({'auto' if g.get('auto_reply_enabled') else 'manual'})"
+                for g in all_groups[:20]
+            ]
+            db_stats_text = (
+                f"DATABASE & CONTACT REGISTRY:\n"
+                f"- Total Contacts in Database: {len(all_contacts)}\n"
+                f"- Selected Contacts for Auto-Reply ({len(selected_contacts)}): {', '.join(selected_contacts) if selected_contacts else 'None'}\n"
+                f"- Contacts with Auto-Reply Enabled: {', '.join(auto_reply_contacts) if auto_reply_contacts else 'None'}\n"
+                f"- Contacts Sample: {', '.join(sample_contacts) if sample_contacts else 'None yet'}\n"
+                f"- WhatsApp Groups ({len(all_groups)}): {', '.join(group_names) if group_names else 'None yet'}\n"
+            )
         except Exception as e:
             logger.error(f"Error compiling db stats for assistant: {e}")
 
@@ -525,12 +599,21 @@ class AssistantService:
             f"{attachment_context_text}\n"
             f"{whatsapp_evidence_text}\n\n"
             "CAPABILITIES & INSTRUCTIONS:\n"
-            "1. You HAVE real-time access to live WhatsApp activity, contact management, and the database. You CAN add new contacts, view all registered contacts, update auto-reply rules, and inspect conversations.\n"
-            "2. You HAVE real execution access. When the user requests contact additions (e.g. 'add contact Maya') or preference updates, report the verified changes from the tool execution result above.\n"
+            "1. You HAVE real-time access to live WhatsApp activity, contact management, groups, memories, and the database. You CAN add/update contacts, add WhatsApp groups, save contact memories/instructions, update auto-reply rules, and inspect conversations.\n"
+            "2. If a user asks to perform an action (like adding a contact or group) and required details are missing (see tool result `needs_details`), politely ask the user for those specific details (such as full name + phone number with country code like +91 or +966) so you can complete it.\n"
             "3. When answering about Google Drive, Gmail, Calendar, or GitHub, use the verified connector data provided above.\n"
             "4. If an attachment is present (such as a WhatsApp .txt export or document), analyze its content thoroughly and summarize or offer import ratification.\n"
             "5. For WhatsApp queries, quote exact timestamps and verified messages from the archive.\n"
-            "6. Answer naturally, authoritatively, and concisely in clean Markdown with code blocks or bullets where helpful."
+            "6. APP SECTION GUIDE (use this whenever the user asks how to use any part of ChatPilot AI):\n"
+            "   - Overview: Quick summary of contacts, pending replies, AI model status, and device connection.\n"
+            "   - Ask ChatPilot: AI assistant to query chats, manage contacts/groups/memories, analyze attachments, and control connected tools.\n"
+            "   - Reply Inbox: Review, edit, approve, reject, or regenerate AI drafts before sending when Hold for Approval is active.\n"
+            "   - Contacts & Ledger: Add contacts (+ Add Correspondent), open any Correspondent Dossier (Sections A-E: Basic Info, Reply Behavior, Language & Style, Cognitive Memory, Safety & Eligibility), and import WhatsApp .txt/.zip exports.\n"
+            "   - WhatsApp Groups: Add groups and configure per-group auto-reply or approval mode.\n"
+            "   - AI Providers: Choose default AI model (Groq, Gemini, OpenRouter), test connections, configure custom API keys, and view token usage.\n"
+            "   - Activity Logs & Dataset Audit: Inspect live incoming/outgoing events, reply generation status, and imported training samples.\n"
+            "   - Subscription & Quotas / Help Center / Settings: Manage plan & daily reset timezone, replay the tutorial video, toggle Master Auto-Reply, and on Android grant Notification Access + disable Battery Saver restrictions.\n"
+            "7. Answer naturally, authoritatively, and concisely in clean Markdown with bullets where helpful."
         )
 
         dialogue_messages = []
@@ -545,6 +628,8 @@ class AssistantService:
             ai_response = await ai_manager.generate_response(
                 messages=dialogue_messages,
                 system_prompt=system_instructions,
+                preferred_provider=provider,
+                preferred_model=model,
                 max_tokens=500,
                 owner_id=owner_id,
                 db=client,

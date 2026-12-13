@@ -56,7 +56,7 @@ export const ActivityView: React.FC = () => {
         <div>
           <div className="flex items-center gap-2 font-mono text-[10px] text-[#ac3400] uppercase font-bold tracking-widest mb-1">
             <span className="w-2 h-2 rounded-full bg-[#ac3400] animate-pulse"></span>
-            <span>TELEMETRY // LIVE AUDIT STREAM</span>
+            <span>LIVE ACTIVITY LOG</span>
           </div>
           <h1 className="font-serif text-2xl md:text-3xl font-bold tracking-tight text-[#1b1c1a]">
             Live Activity & Audit Log

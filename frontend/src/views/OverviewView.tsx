@@ -16,6 +16,7 @@ import {
   RefreshCw
 } from 'lucide-react';
 import { api } from '../lib/api';
+import { isNativeApp } from '../lib/authBrowser';
 import { DownloadAppButton, DownloadAppModal } from '../components/DownloadAppModal';
 
 interface OverviewViewProps {
@@ -63,8 +64,6 @@ export const OverviewView: React.FC<OverviewViewProps> = ({ onNavigate }) => {
 
   useEffect(() => {
     refreshAll(false);
-    const interval = setInterval(() => refreshAll(true), 10000);
-    return () => clearInterval(interval);
   }, []);
 
   const handleToggleAutoReply = async () => {
@@ -158,7 +157,9 @@ export const OverviewView: React.FC<OverviewViewProps> = ({ onNavigate }) => {
                 System Overview
               </h1>
               <div className="flex items-center gap-2 shrink-0">
-                <DownloadAppButton onClick={() => setIsDownloadModalOpen(true)} />
+                {!isNativeApp() && (
+                  <DownloadAppButton onClick={() => setIsDownloadModalOpen(true)} />
+                )}
                 <button
                   type="button"
                   onClick={() => refreshAll(false)}
@@ -245,10 +246,10 @@ export const OverviewView: React.FC<OverviewViewProps> = ({ onNavigate }) => {
         >
           <div className="flex items-center justify-between pb-2 mb-2 border-b border-[#c6c6cb]/40">
             <span className="font-mono text-[10px] text-[#ac3400] uppercase tracking-widest font-bold">
-              RATIFICATION DOCKET
+              PENDING REPLIES
             </span>
             <span className="px-2 py-0.5 rounded-full bg-[#ffdbd0] text-[#ac3400] font-mono text-[9px] font-bold">
-              HELD
+              PENDING
             </span>
           </div>
           <div>
@@ -257,12 +258,12 @@ export const OverviewView: React.FC<OverviewViewProps> = ({ onNavigate }) => {
               <span className="font-serif text-3xl font-bold text-[#ac3400]">
                 {String(pendingCount).padStart(2, '0')}
               </span>
-              <span className="font-mono text-[10px] text-[#ac3400] font-bold uppercase">Awaiting Sign-off</span>
+              <span className="font-mono text-[10px] text-[#ac3400] font-bold uppercase">Awaiting Approval</span>
             </div>
           </div>
           <div className="mt-3 pt-2 border-t border-[#c6c6cb]/30 flex items-center justify-between font-mono text-[10px] font-bold">
-            <span className="text-[#46464b]">Operator Review</span>
-            <span className="px-2 py-0.5 rounded-full bg-[#ffdbd0] text-[#390c00]">QUARANTINED</span>
+            <span className="text-[#46464b]">Reply Review</span>
+            <span className="px-2 py-0.5 rounded-full bg-[#ffdbd0] text-[#390c00]">PENDING</span>
           </div>
         </div>
 
@@ -298,12 +299,12 @@ export const OverviewView: React.FC<OverviewViewProps> = ({ onNavigate }) => {
         >
           <div className="flex items-center justify-between pb-2 mb-2 border-b border-[#c6c6cb]/40">
             <span className="font-mono text-[10px] text-[#46464b] uppercase tracking-widest font-bold">
-              COMPANION BRIDGE
+              ACTIVE DEVICE
             </span>
             <Radio className="w-3.5 h-3.5 text-[#ac3400]" />
           </div>
           <div>
-            <p className="font-mono text-[11px] font-bold uppercase tracking-wider text-[#46464b]">Active Companion</p>
+            <p className="font-mono text-[11px] font-bold uppercase tracking-wider text-[#46464b]">Paired Device</p>
             <div className="flex items-baseline gap-2 mt-1">
               <span className="font-serif text-lg font-bold text-[#1b1c1a] truncate">
                 {activeDevice?.device_name || 'No Device Paired'}
@@ -311,9 +312,9 @@ export const OverviewView: React.FC<OverviewViewProps> = ({ onNavigate }) => {
             </div>
           </div>
           <div className="mt-3 pt-2 border-t border-[#c6c6cb]/30 flex items-center justify-between font-mono text-[10px] font-bold">
-            <span className="text-[#46464b]">Cloud Production Bridge</span>
+            <span className="text-[#46464b]">Cloud Connected</span>
             <span className="px-2 py-0.5 rounded-full bg-[#efeeeb] text-[#1b1c1a] uppercase">
-              {activeDevice?.device_type || 'COMPANION'}
+              {activeDevice?.device_type || 'DEVICE'}
             </span>
           </div>
         </div>

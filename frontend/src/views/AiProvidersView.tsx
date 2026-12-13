@@ -171,7 +171,7 @@ export const AiProvidersView: React.FC<AiProvidersViewProps> = ({ user }) => {
         <div>
           <div className="flex items-center gap-2 font-mono text-[10px] text-[#ac3400] uppercase font-bold tracking-widest mb-1">
             <span className="w-2 h-2 rounded-full bg-[#ac3400]"></span>
-            <span>ROUTING // MULTI-MODEL DISPATCH & TOKEN QUOTAS</span>
+            <span>AI MODELS & TOKEN QUOTAS</span>
           </div>
           <h1 className="font-serif text-2xl md:text-3xl font-bold tracking-tight text-[#1b1c1a]">
             AI Providers & Model Limits

@@ -35,7 +35,7 @@ import {
   LayoutGrid,
   Mic
 } from 'lucide-react';
-import { API_BASE, api } from '../lib/api';
+import { api, fetchApi } from '../lib/api';
 
 interface AttachedFile {
   id: string;
@@ -189,6 +189,7 @@ export const AssistantChatView: React.FC = () => {
 
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const abortControllerRef = useRef<AbortController | null>(null);
+  const skipNextLoadRef = useRef<string | null>(null);
 
   const getGreeting = () => {
     const hour = new Date().getHours();
@@ -211,6 +212,10 @@ export const AssistantChatView: React.FC = () => {
 
   useEffect(() => {
     if (activeSessionId) {
+      if (skipNextLoadRef.current === activeSessionId) {
+        skipNextLoadRef.current = null;
+        return;
+      }
       loadMessages(activeSessionId);
     }
   }, [activeSessionId]);
@@ -221,8 +226,7 @@ export const AssistantChatView: React.FC = () => {
 
   const loadSessions = async () => {
     try {
-      const res = await fetch(`${API_BASE}/assistant/sessions`);
-      const data = await res.json();
+      const data = await fetchApi('/assistant/sessions');
       if (Array.isArray(data) && data.length > 0) {
         setSessions(data);
         setActiveSessionId(data[0].id);
@@ -236,8 +240,7 @@ export const AssistantChatView: React.FC = () => {
 
   const loadConnectors = async () => {
     try {
-      const res = await fetch(`${API_BASE}/connectors`);
-      const data = await res.json();
+      const data = await fetchApi('/connectors');
       if (Array.isArray(data)) {
         setConnectors(data);
       }
@@ -248,9 +251,8 @@ export const AssistantChatView: React.FC = () => {
 
   const handleToggleConnector = async (id: string, currentEnabled?: boolean) => {
     try {
-      await fetch(`${API_BASE}/connectors/${id}/toggle`, {
+      await fetchApi(`/connectors/${id}/toggle`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ enabled: !currentEnabled })
       });
       setConnectors(prev => prev.map(c => c.id === id ? { ...c, enabled: !currentEnabled } : c));
@@ -263,8 +265,7 @@ export const AssistantChatView: React.FC = () => {
     setTestingConnectorId(id);
     setTestResult(null);
     try {
-      const res = await fetch(`${API_BASE}/connectors/${id}/test`, { method: 'POST' });
-      const data = await res.json();
+      const data = await fetchApi(`/connectors/${id}/test`, { method: 'POST' });
       setTestResult(data);
     } catch (e: any) {
       setTestResult({ success: false, error: e.message });
@@ -277,9 +278,8 @@ export const AssistantChatView: React.FC = () => {
     e.preventDefault();
     if (!newMcpName || !newMcpCommand) return;
     try {
-      const res = await fetch(`${API_BASE}/connectors/mcp/add`, {
+      const data = await fetchApi('/connectors/mcp/add', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           name: newMcpName,
           transport: newMcpTransport,
@@ -287,7 +287,6 @@ export const AssistantChatView: React.FC = () => {
           environment_variables: {}
         })
       });
-      const data = await res.json();
       if (data.server) {
         setConnectors(prev => [...prev, data.server]);
       }
@@ -301,12 +300,11 @@ export const AssistantChatView: React.FC = () => {
 
   const createNewSession = async () => {
     try {
-      const res = await fetch(`${API_BASE}/assistant/sessions`, {
+      const newSession = await fetchApi('/assistant/sessions', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ title: 'New chat' })
       });
-      const newSession = await res.json();
+      skipNextLoadRef.current = newSession.id;
       setSessions(prev => [newSession, ...prev]);
       setActiveSessionId(newSession.id);
       setMessages([]);
@@ -318,6 +316,7 @@ export const AssistantChatView: React.FC = () => {
         created_at: new Date().toISOString(),
         updated_at: new Date().toISOString()
       };
+      skipNextLoadRef.current = localId;
       setSessions(prev => [localSession, ...prev]);
       setActiveSessionId(localId);
       setMessages([]);
@@ -326,8 +325,7 @@ export const AssistantChatView: React.FC = () => {
 
   const loadMessages = async (sessionId: string) => {
     try {
-      const res = await fetch(`${API_BASE}/assistant/sessions/${sessionId}/messages`);
-      const data = await res.json();
+      const data = await fetchApi(`/assistant/sessions/${sessionId}/messages`);
       if (Array.isArray(data)) {
         setMessages(data);
       }
@@ -339,7 +337,7 @@ export const AssistantChatView: React.FC = () => {
   const handleDeleteSession = async (sessionId: string, e: React.MouseEvent) => {
     e.stopPropagation();
     try {
-      await fetch(`${API_BASE}/assistant/sessions/${sessionId}`, { method: 'DELETE' });
+      await fetchApi(`/assistant/sessions/${sessionId}`, { method: 'DELETE' });
       const nextSessions = sessions.filter(s => s.id !== sessionId);
       setSessions(nextSessions);
       if (activeSessionId === sessionId) {
@@ -419,21 +417,19 @@ export const AssistantChatView: React.FC = () => {
 
     try {
       let currentId = activeSessionId;
-      if (!currentId) {
-        const newSessionRes = await fetch(`${API_BASE}/assistant/sessions`, {
+      if (!currentId || currentId.startsWith('session-')) {
+        const newSession = await fetchApi('/assistant/sessions', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ title: text.slice(0, 30) || 'Attachment Inquest' })
         });
-        const newSession = await newSessionRes.json();
         currentId = newSession.id;
+        skipNextLoadRef.current = currentId;
         setActiveSessionId(currentId);
-        setSessions(prev => [newSession, ...prev]);
+        setSessions(prev => [newSession, ...prev.filter(s => !String(s.id).startsWith('session-'))]);
       }
 
-      const res = await fetch(`${API_BASE}/assistant/sessions/${currentId}/messages`, {
+      const data = await fetchApi(`/assistant/sessions/${currentId}/messages`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           message: text,
           attachments: currentAttachments,
@@ -442,8 +438,6 @@ export const AssistantChatView: React.FC = () => {
           contact_filter: selectedContact
         })
       });
-
-      const data = await res.json();
       if (data.assistant_message) {
         setMessages(prev => [...prev, data.assistant_message]);
       } else {
@@ -466,13 +460,15 @@ export const AssistantChatView: React.FC = () => {
       if (messages.length <= 1) {
         setSessions(prev => prev.map(s => s.id === currentId ? { ...s, title: (text || 'Document Review').slice(0, 30) } : s));
       }
-    } catch {
+    } catch (err: any) {
       setMessages(prev => [
         ...prev,
         {
           id: 'err-' + Date.now(),
           role: 'assistant',
-          content: "Sorry, I encountered an issue connecting to the model or tools.",
+          content: err?.message
+            ? `Sorry, I encountered an error: ${err.message}`
+            : "Sorry, I encountered an issue connecting to the model or tools.",
           created_at: new Date().toISOString()
         }
       ]);

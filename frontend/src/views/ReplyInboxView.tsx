@@ -162,13 +162,13 @@ export const ReplyInboxView: React.FC<ReplyInboxViewProps> = ({ onUpdated }) => 
         <div>
           <div className="flex items-center gap-2 font-mono text-[10px] text-[#ac3400] uppercase font-bold tracking-widest mb-1">
             <span className="w-2.5 h-2.5 rounded-full bg-[#ac3400]"></span>
-            <span>RATIFICATION DESK // INBOX & DISPATCH</span>
+            <span>REPLY INBOX</span>
           </div>
           <h1 className="font-serif text-2xl md:text-3xl font-bold tracking-tight text-[#1b1c1a]">
-            Operator Ratification Desk
+            Reply Inbox
           </h1>
           <p className="font-serif text-xs md:text-sm text-[#46464b] mt-1">
-            Human quarantine chamber. Ratify, modify, or regenerate verified AI drafts prior to wire dispatch.
+            Review, edit, or regenerate AI-suggested replies before sending on WhatsApp.
           </p>
         </div>
 
@@ -239,7 +239,7 @@ export const ReplyInboxView: React.FC<ReplyInboxViewProps> = ({ onUpdated }) => 
                         ? 'bg-amber-50 text-amber-800 border-amber-300'
                         : 'bg-[#efeeeb] text-[#46464b] border-[#c6c6cb]/60'
                     }`}>
-                      {r.status?.toUpperCase() || 'QUARANTINED'}
+                      {r.status?.toUpperCase() || 'PENDING'}
                     </span>
                   </div>
 
@@ -273,7 +273,7 @@ export const ReplyInboxView: React.FC<ReplyInboxViewProps> = ({ onUpdated }) => 
                   </div>
                   <div>
                     <span className="font-mono text-[10px] text-[#ac3400] uppercase font-bold tracking-widest block">
-                      DOSSIER // ITEM #{selectedReply.id?.slice(0, 8) || '001'}
+                      REPLY #{selectedReply.id?.slice(0, 8) || '001'}
                     </span>
                     <h2 className="font-serif text-xl font-bold text-[#1b1c1a]">
                       {selectedReply.sender_name || selectedReply.contact_name || 'Unknown contact'}
@@ -286,7 +286,7 @@ export const ReplyInboxView: React.FC<ReplyInboxViewProps> = ({ onUpdated }) => 
 
                 <div className="flex items-center gap-2">
                   <span className="font-mono text-xs font-bold px-3 py-1 rounded-full bg-[#efeeeb] text-[#1b1c1a] border border-[#c6c6cb]">
-                    {selectedReply.status?.toUpperCase() || 'HELD'}
+                    {selectedReply.status?.toUpperCase() || 'PENDING'}
                   </span>
                 </div>
               </div>
@@ -340,7 +340,7 @@ export const ReplyInboxView: React.FC<ReplyInboxViewProps> = ({ onUpdated }) => 
               <div className="space-y-2">
                 <div className="flex items-center justify-between">
                   <span className="font-mono text-[11px] uppercase font-bold tracking-wider text-[#1b1c1a]">
-                    Proposed Dispatch (AI Output):
+                    Suggested Reply:
                   </span>
                   <div className="flex items-center gap-3">
                     <button

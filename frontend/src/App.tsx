@@ -266,8 +266,6 @@ export function App() {
   useEffect(() => {
     if (user) {
       checkPending();
-      const interval = setInterval(checkPending, 8000);
-      return () => clearInterval(interval);
     }
   }, [user]);
 
@@ -479,13 +477,12 @@ export function App() {
             </button>
             <div>
               <div className="flex items-center gap-1.5">
-                <span className="font-serif text-lg font-bold tracking-tight text-[#1b1c1a]">ChatPilot</span>
-                <span className="font-mono text-[10px] text-[#76777c] font-bold uppercase tracking-wider">// DISPATCH</span>
+                <span className="font-serif text-lg font-bold tracking-tight text-[#1b1c1a]">ChatPilot AI</span>
               </div>
               <div className="flex items-center gap-1.5">
-                <span className="w-1.5 h-1.5 rounded-full bg-[#ac3400] animate-pulse"></span>
+                <span className="w-1.5 h-1.5 rounded-full bg-emerald-600"></span>
                 <span className="font-mono text-[9px] font-bold uppercase tracking-wider text-[#46464b]">
-                  {deviceInfo.type === 'android' ? 'Android Bridge' : 'Companion Bridge'} · Online
+                  {deviceInfo.type === 'android' ? 'Mobile App' : 'Connected'}
                 </span>
                 <SecretIndicator compact={true} className="ml-1" />
               </div>
@@ -496,9 +493,9 @@ export function App() {
             {pendingCount > 0 && (
               <button
                 onClick={() => setCurrentTab('reply-inbox')}
-                className="flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-[#ac3400] text-white text-[11px] font-mono font-bold uppercase shadow-sm active:scale-95 transition animate-pulse"
+                className="flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-[#ac3400] text-white text-[11px] font-mono font-bold uppercase shadow-sm active:scale-95 transition"
               >
-                <span>Held:</span>
+                <span>Pending:</span>
                 <span className="bg-white text-[#ac3400] px-1.5 py-0.2 rounded-full text-[10px]">
                   {pendingCount}
                 </span>

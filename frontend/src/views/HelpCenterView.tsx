@@ -30,7 +30,7 @@ const SETUP_GUIDES: GuideSection[] = [
   {
     id: 'mobile-companion',
     title: 'Mobile Companion',
-    badge: 'ANDROID BRIDGE',
+    badge: 'ANDROID COMPANION',
     summary: 'Pair your Android device to securely bridge WhatsApp notifications to your single active ChatPilot session.',
     icon: Smartphone,
     steps: [
@@ -210,7 +210,7 @@ export const HelpCenterView: React.FC = () => {
         <div>
           <div className="flex items-center gap-2 font-mono text-[10px] text-[#ac3400] uppercase font-bold tracking-widest mb-1">
             <span className="w-2.5 h-2.5 rounded-full bg-[#ac3400]" />
-            <span>DOCUMENTATION // WALKTHROUGH & SETUP GUIDES</span>
+            <span>WALKTHROUGH & SETUP GUIDES</span>
           </div>
           <h1 className="font-serif text-2xl md:text-3xl font-bold tracking-tight text-[#1b1c1a]">
             Help Center & Video Walkthrough
