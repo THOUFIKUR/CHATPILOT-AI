@@ -111,7 +111,7 @@ export function App() {
 
       const companionToken = pairRes?.companion_token || pairRes?.device_token;
       if (companionToken) {
-        setAndroidCompanionCredentials(dev.id, companionToken);
+        setAndroidCompanionCredentials(dev.id, companionToken, authedUser.name);
       }
 
       resetForUserSwitch(authedUser.id);
@@ -235,7 +235,7 @@ export function App() {
         }
         const companionToken = res?.companion_token || res?.device_token;
         if (companionToken) {
-          setAndroidCompanionCredentials(dev.id, companionToken);
+          setAndroidCompanionCredentials(dev.id, companionToken, user?.name);
         }
       } catch {
         // If 401 session_revoked_by_another_device, api.ts dispatches chatpilot:session_revoked
@@ -389,7 +389,7 @@ export function App() {
       case 'memory':
         return <ChatsView />;
       case 'groups':
-        return <GroupsView />;
+        return <GroupsView user={user} />;
       case 'ai-providers':
         return <AiProvidersView user={user} />;
       case 'activity':

@@ -79,7 +79,7 @@ export const MobileWelcomeView: React.FC<MobileWelcomeViewProps> = ({
     localStorage.setItem('chatpilot_user', JSON.stringify(normalizedUser));
 
     if (companionToken) {
-      setAndroidCompanionCredentials(device.id, companionToken);
+      setAndroidCompanionCredentials(device.id, companionToken, normalizedUser.name);
     }
 
     onAuthenticated(normalizedUser, { alreadyPaired });

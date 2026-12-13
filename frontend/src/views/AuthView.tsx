@@ -181,7 +181,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
     localStorage.setItem('chatpilot_user', JSON.stringify(normalizedUser));
 
     if (companionToken) {
-      setAndroidCompanionCredentials(device.id, companionToken);
+      setAndroidCompanionCredentials(device.id, companionToken, normalizedUser.name);
     }
 
     const params = new URLSearchParams(window.location.search);

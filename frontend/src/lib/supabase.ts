@@ -55,11 +55,23 @@ export function getUserInitials(user?: { name?: string; email?: string } | null)
   return raw.substring(0, 2).toUpperCase();
 }
 
-export function setAndroidCompanionCredentials(deviceId: string, companionToken?: string | null): void {
+export function setAndroidCompanionCredentials(
+  deviceId: string,
+  companionToken?: string | null,
+  ownerName?: string | null
+): void {
   if (!deviceId || !companionToken) return;
   try {
     const bridge = (window as any).AndroidApp;
     if (bridge && typeof bridge.setCompanionCredentials === 'function') {
+      if (ownerName && ownerName.trim()) {
+        try {
+          bridge.setCompanionCredentials(deviceId, companionToken, ownerName.trim());
+          return;
+        } catch {
+          // Fallback to 2-arg signature if 3-arg overload is unavailable
+        }
+      }
       bridge.setCompanionCredentials(deviceId, companionToken);
     }
   } catch (e) {

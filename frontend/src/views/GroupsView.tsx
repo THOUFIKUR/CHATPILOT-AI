@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { Search, Plus, Users, ShieldAlert, Lock, Trash2, AtSign, Check, X, ShieldCheck, Radio } from 'lucide-react';
 import { api } from '../lib/api';
+import { type ChatPilotUser } from '../lib/supabase';
 
 interface GroupData {
   id: string;
@@ -14,7 +15,17 @@ interface GroupData {
   created_at?: string;
 }
 
-export const GroupsView: React.FC = () => {
+interface GroupsViewProps {
+  user?: ChatPilotUser | null;
+}
+
+export const GroupsView: React.FC<GroupsViewProps> = ({ user }) => {
+  const rawHandle = (user?.name || user?.email?.split('@')[0] || 'you')
+    .trim()
+    .split(/\s+/)[0]
+    .toLowerCase()
+    .replace(/[^a-z0-9_.-]/g, '');
+  const mentionHandle = `@${rawHandle || 'you'}`;
   const [groups, setGroups] = useState<GroupData[]>([]);
   const [search, setSearch] = useState('');
   const [isModalOpen, setIsModalOpen] = useState(false);
@@ -192,7 +203,7 @@ export const GroupsView: React.FC = () => {
               Group Trigger & Containment Control
             </h4>
             <p className="font-serif text-xs text-[#46464b] mt-0.5">
-              Set groups to <strong>Mention Only</strong> (@thoufikur) to prevent spamming, or <strong>All Messages</strong> if you want every message monitored. Group replies require operator ratification unless explicitly set to Automatic.
+              Set groups to <strong>Mention Only</strong> ({mentionHandle}) to prevent spamming, or <strong>All Messages</strong> if you want every message monitored. Group replies require operator ratification unless explicitly set to Automatic.
             </p>
           </div>
         </div>
@@ -300,7 +311,7 @@ export const GroupsView: React.FC = () => {
                       {g.trigger_mode === 'mention_only' ? 'Mention Only' : 'All Messages'}
                     </span>
                     <span className="text-[10px] text-[#76777c]">
-                      {g.trigger_mode === 'mention_only' ? 'Triggers only on @thoufikur' : 'Triggers on every message'}
+                      {g.trigger_mode === 'mention_only' ? `Triggers only on ${mentionHandle}` : 'Triggers on every message'}
                     </span>
                   </div>
                   <button
