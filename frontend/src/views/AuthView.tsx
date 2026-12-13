@@ -114,11 +114,16 @@ export const AuthView: React.FC<AuthViewProps> = ({
   const triggerAppRedirect = (target: string) => {
     setIsCompletingSignIn(false);
     setRedirectingToApp(target);
+    try {
+      sessionStorage.setItem('chatpilot_relay_done', '1');
+    } catch {}
     if (!hasAttemptedAppRedirectRef.current) {
       hasAttemptedAppRedirectRef.current = true;
       setTimeout(() => {
-        window.location.replace(target);
-      }, 150);
+        try {
+          window.location.href = target;
+        } catch {}
+      }, 200);
     }
   };
 
@@ -726,9 +731,11 @@ export const AuthView: React.FC<AuthViewProps> = ({
   };
 
   if (redirectingToApp) {
+    const isAndroidBrowser = typeof navigator !== 'undefined' && /Android/i.test(navigator.userAgent);
     const intentUrl = redirectingToApp.startsWith('chatpilot://')
       ? `intent://${redirectingToApp.replace(/^chatpilot:\/\//, '')}#Intent;scheme=chatpilot;package=com.chatpilot.ai.debug;end`
       : redirectingToApp;
+    const primaryHref = isAndroidBrowser ? intentUrl : redirectingToApp;
 
     return (
       <div className="min-h-screen w-full bg-[#fbf7f2] flex items-center justify-center p-4 font-sans">
@@ -741,22 +748,24 @@ export const AuthView: React.FC<AuthViewProps> = ({
               Sign-In Complete
             </h2>
             <p className="text-xs text-[#46464b] leading-relaxed">
-              Return to ChatPilot App to continue. If your browser didn&apos;t switch automatically, tap below.
+              Tap below to return to the ChatPilot Android app with your signed-in session.
             </p>
           </div>
           <div className="space-y-2.5">
             <a
-              href={redirectingToApp}
+              href={primaryHref}
               className="block w-full py-3.5 px-4 rounded-xl bg-[#1b1c1a] hover:bg-[#2c2d2a] text-white font-serif text-sm font-bold shadow-md transition"
             >
               Open ChatPilot App
             </a>
-            <a
-              href={intentUrl}
-              className="block w-full py-2.5 px-4 rounded-xl border border-[#c6c6cb] text-[#46464b] hover:bg-[#f5f3f0] font-sans text-xs font-semibold transition"
-            >
-              Open via Android Intent
-            </a>
+            {isAndroidBrowser && (
+              <a
+                href={redirectingToApp}
+                className="block w-full py-2.5 px-4 rounded-xl border border-[#c6c6cb] text-[#46464b] hover:bg-[#f5f3f0] font-sans text-xs font-semibold transition"
+              >
+                Use Direct Deep Link (chatpilot://)
+              </a>
+            )}
           </div>
         </div>
       </div>
