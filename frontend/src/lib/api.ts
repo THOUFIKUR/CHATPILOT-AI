@@ -1,4 +1,5 @@
 import { getFreshAccessToken } from './supabase';
+import { getAnalyticsDistinctId } from './analytics';
 
 const isNativeAndroid = typeof window !== 'undefined' && (
   Boolean((window as any).AndroidApp) ||
@@ -20,11 +21,15 @@ export async function fetchApi<T = any>(endpoint: string, options: RequestInit =
   const url = `${API_BASE}${endpoint.startsWith('/') ? '' : '/'}${endpoint}`;
   const isFormData = typeof FormData !== 'undefined' && options.body instanceof FormData;
 
-  // Attach fresh verified token if present
+  // Attach fresh verified token and PostHog distinct ID if present
   const authHeader: Record<string, string> = {};
   const token = await getFreshAccessToken();
   if (token) {
     authHeader['Authorization'] = `Bearer ${token}`;
+  }
+  const distinctId = getAnalyticsDistinctId();
+  if (distinctId) {
+    authHeader['X-PostHog-Distinct-Id'] = distinctId;
   }
 
   const headers: Record<string, string> = {

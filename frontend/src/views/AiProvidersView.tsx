@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import { api } from '../lib/api';
 import { type ChatPilotUser } from '../lib/supabase';
+import { trackEvent } from '../lib/analytics';
 
 interface AiProvidersViewProps {
   user?: ChatPilotUser | null;
@@ -115,6 +116,13 @@ export const AiProvidersView: React.FC<AiProvidersViewProps> = ({ user }) => {
         payload.custom_api_key = customApiKey.trim();
       }
       await api.updateProvider(selectedProvider.id, payload);
+      const isInitialConfigure = Boolean(customApiKey.trim()) || !selectedProvider.settings;
+      trackEvent(isInitialConfigure ? 'ai_provider_configured' : 'ai_provider_updated', {
+        provider: selectedProvider.provider_name?.toLowerCase(),
+        model,
+        has_custom_key: Boolean(customApiKey.trim()),
+        cleared_custom_key: clearCustomKey,
+      });
       setCustomApiKey('');
       setShowCustomKey(false);
       setClearCustomKey(false);
@@ -135,13 +143,25 @@ export const AiProvidersView: React.FC<AiProvidersViewProps> = ({ user }) => {
     setTestStatus(null);
     try {
       const start = Date.now();
-      const res = await api.testProvider(selectedProvider?.provider_name?.toLowerCase() || 'groq', model || selectedProvider?.model_name);
+      const providerSlug = selectedProvider?.provider_name?.toLowerCase() || 'groq';
+      const targetModel = model || selectedProvider?.model_name;
+      const res = await api.testProvider(providerSlug, targetModel);
       const latency = res?.latency_ms !== undefined ? res.latency_ms : (Date.now() - start);
       const reply = res?.response || res?.reply || res?.content || res?.output || 'Connection succeeded.';
+      const succeeded = res?.success !== false;
+      trackEvent(succeeded ? 'ai_provider_test_succeeded' : 'ai_provider_test_failed', {
+        provider: providerSlug,
+        model: targetModel,
+        latency_ms: latency,
+      });
       setTestOutput(reply);
-      setTestStatus({ success: res?.success !== false, latency, error: res?.error });
+      setTestStatus({ success: succeeded, latency, error: res?.error });
       await loadUsageMetrics();
     } catch (e: any) {
+      trackEvent('ai_provider_test_failed', {
+        provider: selectedProvider?.provider_name?.toLowerCase() || 'groq',
+        model: model || selectedProvider?.model_name,
+      });
       setTestStatus({ success: false, error: e.message || 'Connection timeout' });
     } finally {
       setTesting(false);

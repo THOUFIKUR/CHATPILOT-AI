@@ -33,6 +33,7 @@ import {
 } from '../lib/supabase';
 import { MobileWelcomeView } from './MobileWelcomeView';
 import { getAuthWebUrl, isNativeApp, openAuthInSystemBrowser } from '../lib/authBrowser';
+import { identifyUser, sanitizeAuthErrorCode, trackEvent } from '../lib/analytics';
 import { DownloadAppButton, DownloadAppModal } from '../components/DownloadAppModal';
 
 interface AuthViewProps {
@@ -383,6 +384,8 @@ export const AuthView: React.FC<AuthViewProps> = ({
 
       if (res.status === 'success') {
         setPassword('');
+        if (res.user?.id) identifyUser(res.user.id);
+        trackEvent('auth_login_succeeded', { method: 'email' });
         await syncSessionAndAuthenticate(
           res.user,
           res.session?.access_token || '',
@@ -403,6 +406,8 @@ export const AuthView: React.FC<AuthViewProps> = ({
         if (supaData?.user && supaData?.session) {
           setPassword('');
           const directUser = formatSupabaseUser(supaData.user);
+          if (directUser?.id) identifyUser(directUser.id);
+          trackEvent('auth_login_succeeded', { method: 'email', fallback: 'supabase' });
           await syncSessionAndAuthenticate(
             directUser,
             supaData.session.access_token,
@@ -413,7 +418,12 @@ export const AuthView: React.FC<AuthViewProps> = ({
           return;
         }
       } catch (directErr: any) {
-        const formatted = formatFriendlyAuthError(directErr?.message || err?.message || 'Login failed. Please verify your credentials.');
+        const rawErrMsg = directErr?.message || err?.message || 'Login failed. Please verify your credentials.';
+        trackEvent('auth_login_failed', {
+          method: 'email',
+          error_code: sanitizeAuthErrorCode(rawErrMsg),
+        });
+        const formatted = formatFriendlyAuthError(rawErrMsg);
         setError(formatted.message);
         setNeedsEmailVerification(formatted.isUnverified);
       }
@@ -437,6 +447,8 @@ export const AuthView: React.FC<AuthViewProps> = ({
 
       if (res.status === 'success') {
         setConflictModal(null);
+        if (res.user?.id) identifyUser(res.user.id);
+        trackEvent('auth_login_succeeded', { method: 'email', forced_switch: true });
         await syncSessionAndAuthenticate(
           res.user,
           res.session?.access_token || '',
@@ -446,6 +458,11 @@ export const AuthView: React.FC<AuthViewProps> = ({
         );
       }
     } catch (err: any) {
+      trackEvent('auth_login_failed', {
+        method: 'email',
+        forced_switch: true,
+        error_code: sanitizeAuthErrorCode(err?.message),
+      });
       setError(err.message || 'Force sign-in failed.');
     } finally {
       setLoading(false);
@@ -505,6 +522,8 @@ export const AuthView: React.FC<AuthViewProps> = ({
           } catch (loginErr: any) {
             const formatted = formatFriendlyAuthError(loginErr?.message || '');
             if (formatted.isUnverified) {
+              if (resolvedUser?.id) identifyUser(resolvedUser.id);
+              trackEvent('auth_signup_succeeded', { method: 'email', email_verified: false });
               setPassword('');
               setConfirmPassword('');
               setResendCooldown(60);
@@ -517,6 +536,8 @@ export const AuthView: React.FC<AuthViewProps> = ({
         if (accessToken) {
           setPassword('');
           setConfirmPassword('');
+          if (resolvedUser?.id) identifyUser(resolvedUser.id);
+          trackEvent('auth_signup_succeeded', { method: 'email', email_verified: true });
           await syncSessionAndAuthenticate(
             resolvedUser,
             accessToken,
@@ -528,6 +549,8 @@ export const AuthView: React.FC<AuthViewProps> = ({
         }
 
         // Email confirmation required
+        if (resolvedUser?.id) identifyUser(resolvedUser.id);
+        trackEvent('auth_signup_succeeded', { method: 'email', email_verified: false });
         setPassword('');
         setConfirmPassword('');
         setResendCooldown(60);

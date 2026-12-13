@@ -6,10 +6,12 @@ backend_dir = os.path.dirname(os.path.abspath(__file__))
 if backend_dir not in sys.path:
     sys.path.insert(0, backend_dir)
 
+import jwt
 import uvicorn
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from database import initialize_default_data
+from services.analytics_service import capture_event, shutdown_analytics
 from routers import (
     contacts, groups, conversations, memory, ai, replies, 
     importer, diagnostics, settings, webhooks, assistant, package_importer_router,
@@ -30,6 +32,65 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+
+def _extract_distinct_id(request: Request) -> str:
+    """Safely extract PostHog distinct_id from header or unverified JWT sub claim."""
+    header_id = (request.headers.get("x-posthog-distinct-id") or "").strip()
+    if header_id:
+        return header_id
+
+    auth_header = (request.headers.get("authorization") or "").strip()
+    if auth_header.lower().startswith("bearer "):
+        token = auth_header[7:].strip()
+        if token:
+            try:
+                payload = jwt.decode(
+                    token,
+                    options={"verify_signature": False, "verify_exp": False},
+                )
+                sub = payload.get("sub") if isinstance(payload, dict) else None
+                if isinstance(sub, str) and sub.strip():
+                    return sub.strip()
+            except Exception:
+                pass
+
+    return "anonymous"
+
+
+@app.middleware("http")
+async def posthog_failure_middleware(request: Request, call_next):
+    try:
+        response = await call_next(request)
+    except Exception as exc:
+        capture_event(
+            _extract_distinct_id(request),
+            "api_request_failed",
+            {
+                "path": request.url.path,
+                "method": request.method,
+                "status_code": 500,
+                "error_type": type(exc).__name__,
+            },
+        )
+        raise
+
+    if response.status_code >= 400:
+        error_type = (
+            "http_client_error" if response.status_code < 500 else "http_server_error"
+        )
+        capture_event(
+            _extract_distinct_id(request),
+            "api_request_failed",
+            {
+                "path": request.url.path,
+                "method": request.method,
+                "status_code": response.status_code,
+                "error_type": error_type,
+            },
+        )
+
+    return response
 
 # Include routers
 app.include_router(contacts.router)
@@ -53,6 +114,10 @@ app.include_router(billing.alias_router)
 @app.on_event("startup")
 async def on_startup():
     initialize_default_data()
+
+@app.on_event("shutdown")
+async def on_shutdown():
+    shutdown_analytics()
 
 @app.get("/api/health")
 async def health_check():

@@ -2,6 +2,7 @@ import re
 from typing import List, Dict, Any, Optional
 from database import get_supabase, log_activity
 from services._tenant import require_owner_id, resolve_db
+from services.analytics_service import capture_event
 import logging
 
 logger = logging.getLogger(__name__)
@@ -99,6 +100,35 @@ class WhatsAppImporter:
     ) -> Dict[str, Any]:
         """Save parsed messages, create contact, store writing samples and summaries idempotently for owner_id."""
         owner_id = require_owner_id(owner_id)
+        try:
+            return await self._execute_import_impl(
+                messages=messages,
+                user_sender_name=user_sender_name,
+                contact_display_name=contact_display_name,
+                owner_id=owner_id,
+                phone_or_jid=phone_or_jid,
+                db=db,
+            )
+        except Exception as exc:
+            capture_event(
+                owner_id or "backend-system",
+                "import_backend_failed",
+                {
+                    "source_type": "whatsapp_txt",
+                    "error_code": type(exc).__name__,
+                },
+            )
+            raise
+
+    async def _execute_import_impl(
+        self,
+        messages: List[Dict[str, Any]],
+        user_sender_name: str,
+        contact_display_name: str,
+        owner_id: str,
+        phone_or_jid: Optional[str] = None,
+        db=None,
+    ) -> Dict[str, Any]:
         sb = resolve_db(db)
 
         # 1. Create or fetch Contact scoped to owner_id

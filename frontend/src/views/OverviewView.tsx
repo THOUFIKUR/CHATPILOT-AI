@@ -16,6 +16,7 @@ import {
   RefreshCw
 } from 'lucide-react';
 import { api } from '../lib/api';
+import { trackEvent } from '../lib/analytics';
 import { isNativeApp } from '../lib/authBrowser';
 import { DownloadAppButton, DownloadAppModal } from '../components/DownloadAppModal';
 
@@ -73,6 +74,7 @@ export const OverviewView: React.FC<OverviewViewProps> = ({ onNavigate }) => {
     localStorage.setItem('chatpilot_global_auto_reply', String(nextVal));
     try {
       await api.toggleAutoReply(nextVal);
+      trackEvent('auto_reply_toggled', { enabled: nextVal, source: 'overview' });
     } catch (e) {
       console.error("Error toggling auto-reply:", e);
       setIsAutoReplyOn(!nextVal);
