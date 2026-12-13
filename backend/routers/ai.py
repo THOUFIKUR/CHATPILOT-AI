@@ -1,9 +1,10 @@
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 from typing import Optional, List, Dict, Any
-from database import get_supabase
+from supabase import Client
+from auth_dependencies import AuthenticatedUser, get_current_user, get_user_supabase
+from database import ensure_user_initialized
 from services.ai_manager import ai_manager
-from config import settings
 from datetime import datetime, timedelta, timezone
 import httpx
 import logging
@@ -29,6 +30,15 @@ class UpdateProviderRequest(BaseModel):
     priority: Optional[int] = None
     is_enabled: Optional[bool] = None
     settings: Optional[Dict[str, Any]] = None
+    custom_api_key: Optional[str] = None
+
+
+def _sanitize_provider(provider: Dict[str, Any]) -> Dict[str, Any]:
+    """Strip secret custom_api_key and expose only a boolean indicator."""
+    cleaned = dict(provider)
+    raw_key = cleaned.pop("custom_api_key", None)
+    cleaned["has_custom_key"] = bool(isinstance(raw_key, str) and raw_key.strip())
+    return cleaned
 
 # Authoritative model specs & limits
 MODEL_SPECIFICATIONS = {
@@ -86,13 +96,29 @@ MODEL_SPECIFICATIONS = {
 }
 
 @router.get("/providers")
-async def get_providers():
-    res = get_supabase().table("ai_providers").select("*").order("priority").execute()
-    return res.data or []
+async def get_providers(
+    current_user: AuthenticatedUser = Depends(get_current_user),
+    db: Client = Depends(get_user_supabase),
+):
+    ensure_user_initialized(current_user.id, current_user.name)
+    res = (
+        db.table("ai_providers")
+        .select("*")
+        .eq("owner_id", current_user.id)
+        .order("priority")
+        .execute()
+    )
+    return [_sanitize_provider(p) for p in (res.data or [])]
+
 
 @router.put("/providers/{provider_id}")
-async def update_provider(provider_id: str, req: UpdateProviderRequest):
-    update_data = {}
+async def update_provider(
+    provider_id: str,
+    req: UpdateProviderRequest,
+    current_user: AuthenticatedUser = Depends(get_current_user),
+    db: Client = Depends(get_user_supabase),
+):
+    update_data: Dict[str, Any] = {}
     if req.model_name is not None:
         update_data["model_name"] = req.model_name
     if req.priority is not None:
@@ -101,18 +127,51 @@ async def update_provider(provider_id: str, req: UpdateProviderRequest):
         update_data["is_enabled"] = req.is_enabled
     if req.settings is not None:
         update_data["settings"] = req.settings
+    if req.custom_api_key is not None:
+        cleaned_key = req.custom_api_key.strip()
+        update_data["custom_api_key"] = cleaned_key if cleaned_key else None
 
-    res = get_supabase().table("ai_providers").update(update_data).eq("id", provider_id).execute()
+    if not update_data:
+        res = (
+            db.table("ai_providers")
+            .select("*")
+            .eq("id", provider_id)
+            .eq("owner_id", current_user.id)
+            .execute()
+        )
+    else:
+        res = (
+            db.table("ai_providers")
+            .update(update_data)
+            .eq("id", provider_id)
+            .eq("owner_id", current_user.id)
+            .execute()
+        )
     if not res.data:
         raise HTTPException(status_code=404, detail="Provider not found")
-    return res.data[0]
+    return _sanitize_provider(res.data[0])
+
 
 @router.post("/test")
-async def test_provider(req: TestRequest):
-    return await ai_manager.test_provider(req.provider_name, req.model_name)
+async def test_provider(
+    req: TestRequest,
+    current_user: AuthenticatedUser = Depends(get_current_user),
+    db: Client = Depends(get_user_supabase),
+):
+    return await ai_manager.test_provider(
+        req.provider_name,
+        req.model_name,
+        owner_id=current_user.id,
+        db=db,
+    )
+
 
 @router.post("/generate")
-async def generate(req: GenerateRequest):
+async def generate(
+    req: GenerateRequest,
+    current_user: AuthenticatedUser = Depends(get_current_user),
+    db: Client = Depends(get_user_supabase),
+):
     try:
         return await ai_manager.generate_response(
             messages=req.messages,
@@ -120,25 +179,34 @@ async def generate(req: GenerateRequest):
             preferred_provider=req.preferred_provider,
             preferred_model=req.preferred_model,
             temperature=req.temperature,
-            max_tokens=req.max_tokens
+            max_tokens=req.max_tokens,
+            owner_id=current_user.id,
+            db=db,
         )
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
+
 @router.get("/usage")
-async def get_usage():
+async def get_usage(
+    current_user: AuthenticatedUser = Depends(get_current_user),
+    db: Client = Depends(get_user_supabase),
+):
     """
-    Returns verified token consumption, real requests count today, 
+    Returns verified token consumption, real requests count today,
     input/output tokens, average latency, and authoritative model quotas.
     """
     try:
-        # Fetch usage logs from the last 30 days
+        # Fetch usage logs from the last 30 days scoped to current user
         since_iso = (datetime.now(timezone.utc) - timedelta(days=30)).isoformat()
-        res = get_supabase().table("ai_usage_logs")\
-            .select("*")\
-            .gte("created_at", since_iso)\
-            .order("created_at", desc=True)\
+        res = (
+            db.table("ai_usage_logs")
+            .select("*")
+            .eq("owner_id", current_user.id)
+            .gte("created_at", since_iso)
+            .order("created_at", desc=True)
             .execute()
+        )
         logs = res.data or []
 
         # Today boundary
@@ -233,14 +301,31 @@ async def get_usage():
             lats = v.pop("latencies_today", [])
             v["avg_latency_ms"] = int(sum(lats) / len(lats)) if lats else 218
 
-        # Query OpenRouter live key limit if key exists
+        # Query OpenRouter live key limit only if the user configured a custom OpenRouter key
         openrouter_balance_info = None
-        if settings.OPENROUTER_API_KEY:
+        user_openrouter_key = None
+        try:
+            prov_res = (
+                db.table("ai_providers")
+                .select("custom_api_key")
+                .eq("owner_id", current_user.id)
+                .ilike("provider_name", "%openrouter%")
+                .limit(1)
+                .execute()
+            )
+            if prov_res.data:
+                raw_or_key = prov_res.data[0].get("custom_api_key")
+                if isinstance(raw_or_key, str) and raw_or_key.strip():
+                    user_openrouter_key = raw_or_key.strip()
+        except Exception:
+            pass
+
+        if user_openrouter_key:
             try:
                 async with httpx.AsyncClient(timeout=4.0) as client:
                     chk = await client.get(
                         "https://openrouter.ai/api/v1/auth/key",
-                        headers={"Authorization": f"Bearer {settings.OPENROUTER_API_KEY}"}
+                        headers={"Authorization": f"Bearer {user_openrouter_key}"}
                     )
                     if chk.status_code == 200:
                         openrouter_balance_info = chk.json().get("data")
@@ -280,36 +365,66 @@ class TranscribeRequest(BaseModel):
     filename: Optional[str] = "audio.wav"
 
 @router.get("/active-model")
-async def get_active_model():
-    """Returns the globally active model across chatbot and auto-reply."""
-    return ai_manager.get_active_model()
+async def get_active_model(
+    current_user: AuthenticatedUser = Depends(get_current_user),
+    db: Client = Depends(get_user_supabase),
+):
+    """Returns the active model configuration for the authenticated user."""
+    return ai_manager.get_active_model(owner_id=current_user.id, db=db)
+
 
 @router.post("/active-model")
-async def set_active_model(req: SetActiveModelRequest):
-    """Sets the active model with one-tap across chatbot and auto-reply."""
-    return ai_manager.set_active_model(req.provider_name, req.model_name)
+async def set_active_model(
+    req: SetActiveModelRequest,
+    current_user: AuthenticatedUser = Depends(get_current_user),
+    db: Client = Depends(get_user_supabase),
+):
+    """Sets the active model with one-tap across chatbot and auto-reply for the user."""
+    return ai_manager.set_active_model(
+        req.provider_name,
+        req.model_name,
+        owner_id=current_user.id,
+        db=db,
+    )
+
 
 @router.post("/multimodal/analyze")
-async def analyze_multimodal(req: MultimodalAnalyzeRequest):
+async def analyze_multimodal(
+    req: MultimodalAnalyzeRequest,
+    current_user: AuthenticatedUser = Depends(get_current_user),
+    db: Client = Depends(get_user_supabase),
+):
     """Analyzes images (diagrams/screenshots), PDFs, and videos."""
     try:
         return await ai_manager.analyze_multimodal(
             prompt=req.prompt or "",
             mime_type=req.mime_type,
             file_base64=req.file_base64,
-            model_name=req.model_name
+            model_name=req.model_name,
+            owner_id=current_user.id,
+            db=db,
         )
     except Exception as e:
         logger.error(f"Multimodal analysis error: {e}")
         raise HTTPException(status_code=500, detail=str(e))
 
+
 @router.post("/transcribe")
-async def transcribe_audio(req: TranscribeRequest):
+async def transcribe_audio(
+    req: TranscribeRequest,
+    current_user: AuthenticatedUser = Depends(get_current_user),
+    db: Client = Depends(get_user_supabase),
+):
     """Transcribes audio voice messages and spoken inputs using Groq Whisper."""
     import base64
     try:
         audio_bytes = base64.b64decode(req.audio_base64)
-        return await ai_manager.transcribe_audio(audio_bytes, req.filename or "audio.wav")
+        return await ai_manager.transcribe_audio(
+            audio_bytes,
+            req.filename or "audio.wav",
+            owner_id=current_user.id,
+            db=db,
+        )
     except Exception as e:
         logger.error(f"Audio transcription error: {e}")
         raise HTTPException(status_code=500, detail=str(e))

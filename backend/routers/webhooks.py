@@ -2,17 +2,17 @@ import logging
 import time
 import hashlib
 import asyncio
-from fastapi import APIRouter, Request, HTTPException
+import unicodedata
+from typing import Optional
+from fastapi import APIRouter, Depends, Request, HTTPException
+from auth_dependencies import AuthenticatedUser, get_companion_device_owner
 from database import get_supabase, log_activity
-from config import settings
 from services.reply_service import reply_engine
 from utils.phone_utils import normalize_phone_e164, phones_match
 from services.parveen_experiment_service import (
-    parveen_experiment_service, 
-    TARGET_NAME, 
-    TARGET_ALIASES, 
-    RAW_TARGET_PHONE, 
-    CANONICAL_TARGET_PHONE
+    TARGET_ALIASES,
+    RAW_TARGET_PHONE,
+    CANONICAL_TARGET_PHONE,
 )
 
 logger = logging.getLogger(__name__)
@@ -68,18 +68,50 @@ def _normalize_phone(val: str) -> str:
     """Normalize phone using canonical E.164 rules (supports Saudi Arabia +966 and India +91)."""
     return normalize_phone_e164(val)
 
-def find_contact_in_db(sender: str, title: str = "", sender_phone: str = ""):
+def _ascii_fold(s: str) -> str:
+    """Fold Unicode to nearest ASCII equivalent for comparison."""
+    try:
+        return unicodedata.normalize("NFKD", s).encode("ascii", "ignore").decode("ascii").strip().lower()
+    except Exception:
+        return (s or "").strip().lower()
+
+
+def _build_owner_tokens(owner_name: Optional[str]) -> set:
+    """Extract normalized name tokens from the authenticated owner's display name."""
+    if not owner_name or not owner_name.strip():
+        return set()
+    folded = _ascii_fold(owner_name)
+    tokens = set()
+    if folded:
+        tokens.add(folded)
+        for tok in folded.split():
+            if len(tok) >= 3:
+                tokens.add(tok)
+    return tokens
+
+
+def find_contact_in_db(sender: str, title: str = "", sender_phone: str = "", owner_id: str = ""):
     """
-    Safe contact matching in strict priority order:
+    Safe contact matching in strict priority order, scoped strictly by owner_id:
       1. Verified/provided phone number (canonical E.164 normalization supporting +966 and +91)
       2. Exact normalized display_name match
       3. Controlled alias match (Parveen / مومياء)
     Returns (contact_dict_or_none, status_reason_or_none).
     Never guesses when multiple distinct contacts match.
     """
+    if not owner_id:
+        return None, "missing_owner_id"
+
     try:
         sb = get_supabase()
-        all_c = sb.table("contacts").select("*").execute().data or []
+        all_c = (
+            sb.table("contacts")
+            .select("*")
+            .eq("owner_id", owner_id)
+            .execute()
+            .data
+            or []
+        )
 
         # 1. Phone match (from explicit sender_phone or phone-formatted sender)
         phone_cand = normalize_phone_e164(sender_phone) or (normalize_phone_e164(sender) if any(ch.isdigit() for ch in (sender or "")) else "")
@@ -129,7 +161,10 @@ def find_contact_in_db(sender: str, title: str = "", sender_phone: str = ""):
         return None, "contact_lookup_error"
 
 @router.post("/whatsapp")
-async def whatsapp_webhook(request: Request):
+async def whatsapp_webhook(
+    request: Request,
+    companion_user: AuthenticatedUser = Depends(get_companion_device_owner),
+):
     """
     Authoritative Policy Hierarchy for WhatsApp Auto-Reply:
       1. Authentication & System operational state
@@ -151,6 +186,9 @@ async def whatsapp_webhook(request: Request):
     try:
         clean_dedup_cache()
 
+        owner_id = companion_user.id
+        owner_name = companion_user.name or "User"
+
         body = await request.json()
         sender = (body.get("sender") or body.get("sender_name") or "").strip()
         message_text = (body.get("message") or body.get("text") or "").strip()
@@ -164,17 +202,8 @@ async def whatsapp_webhook(request: Request):
             return {"status": "ignored", "reason": "empty_payload", "should_reply": False}
 
         # Check 10b: Strictly ignore outgoing messages from self
-        # Covers: "You", "Me", WhatsApp self-label, operator display names (ASCII + Unicode small-caps),
-        # and payloads that explicitly declare direction=outgoing
-        import unicodedata
-        def _ascii_fold(s: str) -> str:
-            """Fold Unicode to nearest ASCII equivalent for comparison."""
-            try:
-                return unicodedata.normalize("NFKD", s).encode("ascii", "ignore").decode("ascii").strip().lower()
-            except Exception:
-                return s.strip().lower()
-
-        # Explicit direction flag from Android (most reliable)
+        # Covers: "You", "Me", "Self", the authenticated owner's actual name tokens (when set),
+        # and payloads that explicitly declare direction=outgoing.
         direction_field = str(body.get("direction", "")).strip().lower()
         if direction_field == "outgoing":
             logger.info(f"Ignoring outgoing message (direction=outgoing) from {sender}")
@@ -182,20 +211,19 @@ async def whatsapp_webhook(request: Request):
 
         clean_sender_lower = sender.strip().lower()
         folded_sender = _ascii_fold(sender)
-        # Block literal self labels and all known operator name variants
         SELF_NAMES = {"you", "me", "self"}
-        OWNER_NAMES = {"thoufikur", "thoufikur rahman", "thoufikur rahaman",
-                       "thoufikur rahaman y", "thoufikur rahman y"}
-        if clean_sender_lower in SELF_NAMES or folded_sender in OWNER_NAMES:
+        owner_tokens = _build_owner_tokens(companion_user.name)
+        sender_words = set(folded_sender.split()) if folded_sender else set()
+        is_owner_self_name = bool(
+            owner_tokens
+            and (
+                folded_sender in owner_tokens
+                or any(tok in sender_words for tok in owner_tokens)
+                or any(len(tok) >= 5 and tok in folded_sender for tok in owner_tokens)
+            )
+        )
+        if clean_sender_lower in SELF_NAMES or folded_sender in SELF_NAMES or is_owner_self_name:
             logger.info(f"Ignoring outgoing message from self ({sender}): '{message_text}'")
-            return {
-                "status": "ignored",
-                "reason": "outgoing_message_from_self",
-                "should_reply": False
-            }
-        # Also block partial matches for the owner's name in folded form
-        if any(name in folded_sender for name in ("thoufikur",)):
-            logger.info(f"Ignoring outgoing message from self (name contains owner prefix) ({sender})")
             return {
                 "status": "ignored",
                 "reason": "outgoing_message_from_self",
@@ -208,11 +236,21 @@ async def whatsapp_webhook(request: Request):
         group_record = None
 
         if is_group or "@g.us" in sender or ": " in title or "group" in title.lower():
-            # Search chatpilot_groups table to check if this group is enrolled and monitored
+            # Search chatpilot_groups table scoped to owner_id to check if this group is enrolled and monitored
             try:
                 norm_grp = _normalize_text(title or sender)
-                all_g = get_supabase().table("chatpilot_groups").select("*").execute().data or []
+                all_g = (
+                    get_supabase()
+                    .table("chatpilot_groups")
+                    .select("*")
+                    .eq("owner_id", owner_id)
+                    .execute()
+                    .data
+                    or []
+                )
                 for g in all_g:
+                    if g.get("owner_id") != owner_id:
+                        continue
                     g_clean = _normalize_text(g.get("group_name") or "")
                     if g_clean and (g_clean in norm_grp or norm_grp in g_clean):
                         group_record = g
@@ -220,7 +258,7 @@ async def whatsapp_webhook(request: Request):
             except Exception as ge:
                 logger.warning(f"Error querying chatpilot_groups: {ge}")
 
-            if not group_record or not group_record.get("is_selected", False):
+            if not group_record or group_record.get("owner_id") != owner_id or not group_record.get("is_selected", False):
                 return {
                     "status": "ignored",
                     "reason": "group_not_monitored",
@@ -232,8 +270,11 @@ async def whatsapp_webhook(request: Request):
             t_mode = group_record.get("trigger_mode", "mention_only")
             if t_mode == "mention_only":
                 lower_body = (message_text or "").lower()
-                user_handles = ["@thoufikur", "@thoufik", "@thouf", "thoufikur", "thoufik"]
-                if not any(h in lower_body for h in user_handles):
+                user_handles = []
+                for tok in owner_tokens:
+                    user_handles.append(f"@{tok}")
+                    user_handles.append(tok)
+                if not user_handles or not any(h in lower_body for h in user_handles):
                     return {
                         "status": "ignored",
                         "reason": "group_mention_not_detected",
@@ -242,12 +283,19 @@ async def whatsapp_webhook(request: Request):
                     }
             is_group_chat = True
 
-        # Check 1 & 2 & 3: Global settings and safety check
+        # Check 1 & 2 & 3: Global settings and safety check (scoped to owner_id)
         is_global_auto_reply_enabled = False
         account_safety_status = "nominal"
         global_reply_delay = 2
         try:
-            sett_res = get_supabase().table("app_settings").select("settings").execute()
+            sett_res = (
+                get_supabase()
+                .table("app_settings")
+                .select("settings")
+                .eq("owner_id", owner_id)
+                .limit(1)
+                .execute()
+            )
             if sett_res.data and sett_res.data[0].get("settings"):
                 st = sett_res.data[0]["settings"]
                 is_global_auto_reply_enabled = bool(st.get("auto_reply", False))
@@ -266,7 +314,7 @@ async def whatsapp_webhook(request: Request):
                 "should_reply": False
             }
 
-        # Check 11: Durable Idempotency & Cross-Device Deduplication
+        # Check 11: Durable Idempotency & Cross-Device Deduplication (scoped per owner_id)
         import uuid
         correlation_id = str(body.get("correlation_id") or uuid.uuid4())
         event_id = str(body.get("event_id") or "").strip()
@@ -279,16 +327,20 @@ async def whatsapp_webhook(request: Request):
         is_test_mode = bool(body.get("test_mode", False))
         now = time.time()
 
-        # Durable DB-backed deduplication using event_id when available
+        # Durable DB-backed deduplication using event_id when available (scoped by owner_id)
         if event_id and not is_test_mode:
             try:
-                dup_res = get_supabase().table("integration_events")\
-                    .select("id, processing_status")\
-                    .contains("safe_metadata", {"event_id": event_id})\
-                    .limit(1)\
+                dup_res = (
+                    get_supabase()
+                    .table("integration_events")
+                    .select("id, processing_status")
+                    .eq("owner_id", owner_id)
+                    .contains("safe_metadata", {"event_id": event_id})
+                    .limit(1)
                     .execute()
+                )
                 if dup_res.data:
-                    logger.info(f"Durable dedup hit for event_id={event_id}")
+                    logger.info(f"Durable dedup hit for owner={owner_id} event_id={event_id}")
                     return {
                         "status": "ignored",
                         "pipeline_status": "policy_rejected",
@@ -299,8 +351,9 @@ async def whatsapp_webhook(request: Request):
             except Exception as dup_err:
                 logger.warning(f"Durable dedup check note: {dup_err}")
 
-        # In-memory short-window fallback only when no stable event_id exists
-        dedup_key = event_id or get_message_hash(sender or title, message_text)
+        # In-memory short-window fallback scoped per owner_id
+        raw_dedup_key = event_id or get_message_hash(sender or title, message_text)
+        dedup_key = f"{owner_id}:{raw_dedup_key}"
         if not is_test_mode and dedup_key in _cross_platform_dedup_cache:
             prev_entry = _cross_platform_dedup_cache[dedup_key]
             if now - prev_entry["timestamp"] < (300 if event_id else 25):
@@ -323,14 +376,14 @@ async def whatsapp_webhook(request: Request):
         # Safe logging of incoming notification (no private message body stored here)
         try:
             get_supabase().table("integration_events").insert({
-                "owner_id": settings.DEFAULT_OWNER_ID,
+                "owner_id": owner_id,
                 "source": source,
                 "event_type": "whatsapp_test" if is_test_mode else "whatsapp_incoming",
                 "processing_status": "received",
                 "safe_metadata": {
                     "correlation_id": correlation_id,
                     "pipeline_status": "backend_received",
-                    "event_id": event_id or dedup_key,
+                    "event_id": raw_dedup_key,
                     "platform": platform,
                     "has_native_reply_action": has_reply_action,
                     "global_auto_reply": is_global_auto_reply_enabled,
@@ -340,7 +393,7 @@ async def whatsapp_webhook(request: Request):
         except Exception as log_err:
             logger.warning(f"Failed to log integration_event: {log_err}")
 
-        # Check 4: Contact or Group recognized in DB
+        # Check 4: Contact or Group recognized in DB (validated for owner_id)
         sender_phone = (body.get("sender_phone") or "").strip()
         contact_record = None
         match_reason = None
@@ -348,6 +401,7 @@ async def whatsapp_webhook(request: Request):
         if is_group_chat and group_record:
             contact_record = {
                 "id": None,
+                "owner_id": owner_id,
                 "display_name": group_record.get("group_name"),
                 "is_selected": bool(group_record.get("is_selected", True)),
                 "auto_reply_enabled": bool(group_record.get("auto_reply_enabled", False)),
@@ -357,8 +411,10 @@ async def whatsapp_webhook(request: Request):
             }
             match_reason = "enrolled_group_match"
         else:
-            contact_record, match_reason = find_contact_in_db(sender, title, sender_phone)
-        is_parveen = is_parveen_target(sender, title)
+            contact_record, match_reason = find_contact_in_db(sender, title, sender_phone, owner_id=owner_id)
+            if contact_record and contact_record.get("owner_id") != owner_id:
+                contact_record = None
+                match_reason = "contact_not_found"
 
         if not contact_record:
             reason_code = match_reason or "contact_not_found"
@@ -370,7 +426,12 @@ async def whatsapp_webhook(request: Request):
                     "correlation_id": correlation_id,
                     "should_reply": False
                 }
-            draft_res = await reply_engine.process_incoming_message(sender_name=sender or "Unknown", message_body=message_text)
+            draft_res = await reply_engine.process_incoming_message(
+                sender_name=sender or "Unknown",
+                message_body=message_text,
+                owner_id=owner_id,
+                owner_name=owner_name,
+            )
             return {
                 "status": "success",
                 "pipeline_status": "draft_created",
@@ -391,7 +452,13 @@ async def whatsapp_webhook(request: Request):
         if not is_selected:
             if is_test_mode:
                 return {"status": "rejected", "pipeline_status": "policy_rejected", "reason": "contact_not_selected", "correlation_id": correlation_id, "should_reply": False}
-            draft_res = await reply_engine.process_incoming_message(contact_id=contact_id, sender_name=sender, message_body=message_text)
+            draft_res = await reply_engine.process_incoming_message(
+                contact_id=contact_id,
+                sender_name=sender,
+                message_body=message_text,
+                owner_id=owner_id,
+                owner_name=owner_name,
+            )
             return {
                 "status": "success",
                 "pipeline_status": "draft_created",
@@ -405,7 +472,13 @@ async def whatsapp_webhook(request: Request):
         if not contact_auto_reply_enabled:
             if is_test_mode:
                 return {"status": "rejected", "pipeline_status": "policy_rejected", "reason": "contact_auto_reply_disabled", "correlation_id": correlation_id, "should_reply": False}
-            draft_res = await reply_engine.process_incoming_message(contact_id=contact_id, sender_name=sender, message_body=message_text)
+            draft_res = await reply_engine.process_incoming_message(
+                contact_id=contact_id,
+                sender_name=sender,
+                message_body=message_text,
+                owner_id=owner_id,
+                owner_name=owner_name,
+            )
             return {
                 "status": "success",
                 "pipeline_status": "draft_created",
@@ -415,13 +488,19 @@ async def whatsapp_webhook(request: Request):
                 "draft_id": draft_res.get("draft_id") if isinstance(draft_res, dict) else None
             }
 
-        # Check 6b: Per-Contact Cooldown to prevent multi-bubble burst collisions (10s)
-        contact_key = str(contact_id or sender or "").strip().lower()
+        # Check 6b: Per-Contact Cooldown to prevent multi-bubble burst collisions (10s, scoped per owner_id)
+        contact_key = f"{owner_id}:{str(contact_id or sender or '').strip().lower()}"
         if not is_test_mode and contact_key in _last_contact_reply_time:
             time_since_last = now - _last_contact_reply_time[contact_key]
             if time_since_last < 10.0:
                 logger.info(f"Burst message from {sender} received {time_since_last:.1f}s after previous reply. Suppressing duplicate dispatch.")
-                draft_res = await reply_engine.process_incoming_message(contact_id=contact_id, sender_name=sender, message_body=message_text)
+                draft_res = await reply_engine.process_incoming_message(
+                    contact_id=contact_id,
+                    sender_name=sender,
+                    message_body=message_text,
+                    owner_id=owner_id,
+                    owner_name=owner_name,
+                )
                 return {
                     "status": "ignored",
                     "pipeline_status": "policy_rejected",
@@ -446,7 +525,13 @@ async def whatsapp_webhook(request: Request):
             logger.info("Global Auto-Reply is OFF / PAUSED. Generating draft for manual ratification.")
             if is_test_mode:
                 return {"status": "rejected", "pipeline_status": "policy_rejected", "reason": "global_auto_reply_disabled", "correlation_id": correlation_id, "should_reply": False}
-            draft_res = await reply_engine.process_incoming_message(contact_id=contact_id, sender_name=sender, message_body=message_text)
+            draft_res = await reply_engine.process_incoming_message(
+                contact_id=contact_id,
+                sender_name=sender,
+                message_body=message_text,
+                owner_id=owner_id,
+                owner_name=owner_name,
+            )
             return {
                 "status": "success",
                 "pipeline_status": "draft_created",
@@ -462,7 +547,13 @@ async def whatsapp_webhook(request: Request):
             logger.info(f"Contact {sender} configured for manual approval. Generating draft.")
             if is_test_mode:
                 return {"status": "rejected", "pipeline_status": "policy_rejected", "reason": "manual_approval_required", "correlation_id": correlation_id, "should_reply": False}
-            draft_res = await reply_engine.process_incoming_message(contact_id=contact_id, sender_name=sender, message_body=message_text)
+            draft_res = await reply_engine.process_incoming_message(
+                contact_id=contact_id,
+                sender_name=sender,
+                message_body=message_text,
+                owner_id=owner_id,
+                owner_name=owner_name,
+            )
             return {
                 "status": "success",
                 "pipeline_status": "draft_created",
@@ -474,7 +565,13 @@ async def whatsapp_webhook(request: Request):
 
         # Check 11b: Android requires a usable RemoteInput action for automatic direct reply
         if platform == "android" and not has_reply_action and not is_test_mode:
-            draft_res = await reply_engine.process_incoming_message(contact_id=contact_id, sender_name=sender, message_body=message_text)
+            draft_res = await reply_engine.process_incoming_message(
+                contact_id=contact_id,
+                sender_name=sender,
+                message_body=message_text,
+                owner_id=owner_id,
+                owner_name=owner_name,
+            )
             return {
                 "status": "success",
                 "pipeline_status": "reply_action_unavailable",
@@ -496,8 +593,14 @@ async def whatsapp_webhook(request: Request):
 
         # Unified Context-Aware Generation via Reply Engine for all authorized contacts
         # Check 13: Safety check & generation via reply engine
-        draft_res = await reply_engine.process_incoming_message(contact_id=contact_id, sender_name=sender, message_body=message_text)
-        
+        draft_res = await reply_engine.process_incoming_message(
+            contact_id=contact_id,
+            sender_name=sender,
+            message_body=message_text,
+            owner_id=owner_id,
+            owner_name=owner_name,
+        )
+
         # Check if generation failed
         if isinstance(draft_res, dict) and not draft_res.get("success", False):
             logger.warning(f"AI reply generation failed for {sender}: {draft_res.get('error')}")
@@ -534,17 +637,17 @@ async def whatsapp_webhook(request: Request):
                 _cross_platform_dedup_cache[dedup_key]["replied"] = True
             _last_contact_reply_time[contact_key] = time.time()
 
-            contact_phone = contact_record.get("phone_e164") if contact_record else (CANONICAL_TARGET_PHONE if is_parveen else None)
+            contact_phone = contact_record.get("phone_e164") if contact_record else None
 
             # Persist outgoing reply message to ensure unbroken conversation flow
             convo_id = draft_res.get("conversation_id")
             if convo_id:
                 try:
                     get_supabase().table("messages").insert({
-                        "owner_id": settings.DEFAULT_OWNER_ID,
+                        "owner_id": owner_id,
                         "conversation_id": convo_id,
                         "direction": "outgoing",
-                        "sender_name": "Thoufikur Rahman",
+                        "sender_name": owner_name,
                         "body": reply_text,
                         "source": "notification"
                     }).execute()
@@ -557,6 +660,8 @@ async def whatsapp_webhook(request: Request):
                 log_activity(
                     event_type="reply_generated",
                     description=f"Generated and dispatched reply for {sender}",
+                    conversation_id=convo_id,
+                    owner_id=owner_id,
                     metadata={
                         "incoming_message": message_text,
                         "reply_text": reply_text,
