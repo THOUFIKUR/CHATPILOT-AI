@@ -45,7 +45,7 @@ async def get_replies(
     try:
         query = (
             db.table("reply_drafts")
-            .select("*, conversations(*, contacts(*))")
+            .select("*, conversations!reply_drafts_conversation_id_fkey(*, contacts!conversations_contact_id_fkey(*))")
             .eq("owner_id", current_user.id)
         )
         if status:
@@ -123,7 +123,7 @@ async def get_replies(
         raise
     except Exception as e:
         logger.error(f"Error fetching replies: {e}", exc_info=True)
-        return []
+        raise HTTPException(status_code=500, detail="Failed to load reply drafts")
 
 @router.post("/approve")
 @router.post("/{reply_id}/approve")
@@ -279,7 +279,7 @@ async def regenerate_reply(
 
     draft_res = (
         db.table("reply_drafts")
-        .select("*, conversations(*, contacts(*))")
+        .select("*, conversations!reply_drafts_conversation_id_fkey(*, contacts!conversations_contact_id_fkey(*))")
         .eq("id", target_id)
         .eq("owner_id", current_user.id)
         .execute()

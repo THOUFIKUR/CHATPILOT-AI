@@ -11,7 +11,7 @@ async def get_conversations(
 ):
     res = (
         db.table("conversations")
-        .select("*, contacts(*)")
+        .select("*, contacts!conversations_contact_id_fkey(*)")
         .eq("owner_id", current_user.id)
         .order("updated_at", desc=True)
         .execute()
