@@ -9,8 +9,8 @@ router = APIRouter(prefix="/api/experiment/parveen", tags=["parveen_experiment"]
 class SimulateNotificationRequest(BaseModel):
     notification_id: Optional[str] = None
     source_app: str = "WhatsApp"
-    sender: str = "Parveen"
-    sender_phone: Optional[str] = "+919790171303"
+    sender: str = "Alex Rivera"
+    sender_phone: Optional[str] = "+14155550142"
     message: str
     is_outgoing: bool = False
     title: Optional[str] = None

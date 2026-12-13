@@ -56,7 +56,7 @@ async function runPostgresIsolatedTest() {
   
   // Insert owner
   const ownerId = '87f9f3d6-c0ac-493d-be13-36403ef5558f';
-  await db.query(`INSERT INTO auth.users (id, email) VALUES ($1, $2);`, [ownerId, 'thoufikur@chatpilot.local']);
+  await db.query(`INSERT INTO auth.users (id, email) VALUES ($1, $2);`, [ownerId, 'owner@chatpilot-test.local']);
 
   const tableOrder = [
     'contacts', 'chatpilot_groups', 'conversations', 'messages',

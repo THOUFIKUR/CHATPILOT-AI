@@ -121,7 +121,7 @@ export const SecretIndicator: React.FC<{ className?: string; compact?: boolean }
         )}
       </div>
 
-      {/* Secret HUD Diagnostic Modal for Thoufikur (portaled to body so sidebar overflow/transform never clips it) */}
+      {/* Secret HUD Diagnostic Modal for Operator (portaled to body so sidebar overflow/transform never clips it) */}
       {showHud && createPortal(
         <>
           <div 

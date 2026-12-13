@@ -526,7 +526,7 @@ class AssistantService:
             f"{whatsapp_evidence_text}\n\n"
             "CAPABILITIES & INSTRUCTIONS:\n"
             "1. You HAVE real-time access to live WhatsApp activity, contact management, and the database. You CAN add new contacts, view all registered contacts, update auto-reply rules, and inspect conversations.\n"
-            "2. You HAVE real execution access. When the user requests contact additions (e.g. 'add contact Kishore') or preference updates, report the verified changes from the tool execution result above.\n"
+            "2. You HAVE real execution access. When the user requests contact additions (e.g. 'add contact Maya') or preference updates, report the verified changes from the tool execution result above.\n"
             "3. When answering about Google Drive, Gmail, Calendar, or GitHub, use the verified connector data provided above.\n"
             "4. If an attachment is present (such as a WhatsApp .txt export or document), analyze its content thoroughly and summarize or offer import ratification.\n"
             "5. For WhatsApp queries, quote exact timestamps and verified messages from the archive.\n"

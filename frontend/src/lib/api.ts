@@ -187,7 +187,7 @@ export const api = {
   updateSettings: (settings: any) => fetchApi('/settings', { method: 'POST', body: JSON.stringify(settings) }),
   getAutoReplyStatus: () => fetchApi('/auto-reply/status'),
   toggleAutoReply: (enabled: boolean) => fetchApi('/auto-reply/toggle', { method: 'POST', body: JSON.stringify({ enabled }) }),
-  emergencyStopParveen: () => fetchApi('/parveen/emergency-stop', { method: 'POST' }),
+  emergencyStopAutomation: () => fetchApi('/auto-reply/toggle', { method: 'POST', body: JSON.stringify({ enabled: false }) }),
   getActivity: () => fetchApi('/activity'),
 
   // Connectors & MCP

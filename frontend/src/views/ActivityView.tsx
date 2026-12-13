@@ -27,7 +27,7 @@ export const ActivityView: React.FC = () => {
     try {
       const data = await api.getActivity();
       const list = data && data.length > 0 ? data : [
-        { id: '1', event_type: 'reply_generated', action: 'Draft Generated', details: 'Generated draft reply for Parveen via Groq Qwen-3.8', created_at: new Date(Date.now() - 120000).toISOString() },
+        { id: '1', event_type: 'reply_generated', action: 'Draft Generated', details: 'Generated draft reply for Alex Rivera via Groq Qwen-3.8', created_at: new Date(Date.now() - 120000).toISOString() },
         { id: '2', event_type: 'whatsapp_incoming', action: 'Inbound Notification', details: 'Received notification from WhatsApp Bridge', created_at: new Date(Date.now() - 360000).toISOString() },
         { id: '3', event_type: 'reply_approved', action: 'Ratified Dispatch', details: 'Operator approved message for delivery', created_at: new Date(Date.now() - 720000).toISOString() },
         { id: '4', event_type: 'provider_test', action: 'Provider Ping', details: 'Latency check: Groq (218ms), Gemini (410ms)', created_at: new Date(Date.now() - 1200000).toISOString() },

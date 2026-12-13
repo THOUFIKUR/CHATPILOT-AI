@@ -128,8 +128,7 @@ export const ChatsView: React.FC = () => {
       const list = Array.isArray(data) ? data : [];
       setContacts(list);
       if (list.length > 0 && !selectedContact) {
-        const parveen = list.find((c: any) => c.display_name?.toLowerCase().includes('parveen')) || list[0];
-        selectContactForEditing(parveen, false);
+        selectContactForEditing(list[0], false);
       }
     } catch (e: any) {
       console.error('Failed to load contacts', e);
@@ -964,7 +963,7 @@ export const ChatsView: React.FC = () => {
                   required
                   value={newContactName}
                   onChange={(e) => setNewContactName(e.target.value)}
-                  placeholder="e.g. Parveen or Afiza"
+                  placeholder="e.g. Alex Rivera or Maya Lin"
                   className="w-full px-4 py-2.5 rounded-xl border border-[#c6c6cb] bg-[#fbf9f6] text-[#1b1c1a] font-serif text-sm focus:outline-none focus:border-[#ac3400]"
                 />
               </div>
@@ -977,7 +976,7 @@ export const ChatsView: React.FC = () => {
                   type="text"
                   value={newContactPhone}
                   onChange={(e) => setNewContactPhone(e.target.value)}
-                  placeholder="e.g. +919790171303"
+                  placeholder="e.g. +14155550142"
                   className="w-full px-4 py-2.5 rounded-xl border border-[#c6c6cb] bg-[#fbf9f6] text-[#1b1c1a] font-serif text-sm focus:outline-none focus:border-[#ac3400]"
                 />
                 <p className="text-[11px] text-[#76777c] font-serif">

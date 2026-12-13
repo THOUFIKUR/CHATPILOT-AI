@@ -1,4 +1,4 @@
-﻿param(
+param(
     [string]$backendUrl = "http://127.0.0.1:8000"
 )
 
@@ -137,11 +137,10 @@ if ($access -ne "Allowed") {
     Exit 1
 }
 
-$arabicTargetName = [char]0x0645 + [char]0x0648 + [char]0x0645 + [char]0x064A + [char]0x0627 + [char]0x0621
+$targetAlias = $env:CHATPILOT_TARGET_NAME
 
 Write-Host ""
 Write-Host "Monitoring Windows notifications for WhatsApp..." -ForegroundColor Yellow
-Write-Host ("Target Contact: Parveen / " + $arabicTargetName + " (+919790171303)") -ForegroundColor Yellow
 Write-Host "Press Ctrl+C to stop watcher anytime." -ForegroundColor Gray
 Write-Host "---------------------------------------------------------------------"
 
@@ -223,9 +222,9 @@ while ($true) {
             elseif ($textStrings.Count -ge 1) {
                 $rawCombined = $textStrings[0]
                 $detectedSender = $rawCombined
-                if ($rawCombined -like "*$arabicTargetName*" -or $rawCombined -like "*Parveen*") {
-                    $detectedSender = "Parveen / " + $arabicTargetName
-                    $cleaned = $rawCombined -replace $arabicTargetName, "" -replace "Parveen", ""
+                if ($targetAlias -and $rawCombined -like "*$targetAlias*") {
+                    $detectedSender = $targetAlias
+                    $cleaned = $rawCombined -replace [regex]::Escape($targetAlias), ""
                     # Strip emojis
                     $cleaned = [System.Text.RegularExpressions.Regex]::Replace($cleaned, "[\uD800-\uDFFF\u2600-\u27BF]", "")
                     $detectedMessage = $cleaned.Trim()

@@ -7,10 +7,8 @@ from services._tenant import require_owner_id, resolve_db
 
 logger = logging.getLogger(__name__)
 
-# Known aliases for high-priority contacts
-KNOWN_ALIASES = {
-    "parveen": ["parveen", "mom", "ammi", "ammu", "مومياء", "9790171303", "+919790171303"],
-}
+# Dynamic per-owner alias lookup uses the authenticated user's own database records.
+KNOWN_ALIASES: Dict[str, List[str]] = {}
 
 
 def format_clean_timestamp(iso_str: Optional[str]) -> str:
@@ -57,7 +55,7 @@ class WhatsAppRetrievalService:
             except Exception as e:
                 logger.debug(f"UUID lookup error: {e}")
 
-        # 2. Check known aliases (e.g. Parveen)
+        # 2. Check owner-configured aliases (if any)
         canonical_name = None
         for name, aliases in KNOWN_ALIASES.items():
             if clean_id in aliases or any(a in clean_id for a in aliases):

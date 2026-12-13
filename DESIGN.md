@@ -5,7 +5,7 @@
 ChatPilot AI delivers a clean, minimal, and premium AI-assistant experience inspired by modern interaction patterns seen in ChatGPT and Claude, while retaining its dedicated personal WhatsApp assistant capabilities.
 
 - **Tone & Mood**: Professional, refined, calm, highly legible, uncluttered.
-- **Form Factor**: Responsive across Mobile (Android / Redmi Note 13 ), Tablet, and Desktop (Windows 11).
+- **Form Factor**: Responsive across Mobile (Android), Tablet, and Desktop (Windows 11).
 
 ---
 

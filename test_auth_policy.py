@@ -20,10 +20,10 @@ assert val_res.json()["detail"] == "session_revoked_by_another_device"
 
 # 4. Check contacts API
 contacts = requests.get(f"{BASE}/api/contacts").json()
-parveen = next((c for c in contacts if c.get("display_name") == "Parveen"), None)
-print(f"Total contacts: {len(contacts)}, Parveen selected: {parveen.get('is_selected')}, auto_reply: {parveen.get('auto_reply_enabled')}, mode: {parveen.get('reply_mode')}")
-assert parveen is not None, "Parveen contact must exist"
-assert parveen.get("is_selected") is True, "Parveen must be selected"
-assert parveen.get("reply_mode") == "automatic", "Parveen must be automatic"
+Alex Rivera = next((c for c in contacts if c.get("display_name") == "Alex Rivera"), None)
+print(f"Total contacts: {len(contacts)}, Alex Rivera selected: {Alex Rivera.get('is_selected')}, auto_reply: {Alex Rivera.get('auto_reply_enabled')}, mode: {Alex Rivera.get('reply_mode')}")
+assert Alex Rivera is not None, "Alex Rivera contact must exist"
+assert Alex Rivera.get("is_selected") is True, "Alex Rivera must be selected"
+assert Alex Rivera.get("reply_mode") == "automatic", "Alex Rivera must be automatic"
 
 print("\nALL BACKEND AUTH & CONTACT POLICIES VERIFIED SUCCESSFULLY!")

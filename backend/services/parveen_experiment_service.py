@@ -16,17 +16,17 @@ from services._tenant import require_owner_id, resolve_db
 logger = logging.getLogger(__name__)
 
 DATA_DIR = os.path.join(os.path.dirname(os.path.dirname(__file__)), "data")
-LEGACY_STATE_FILE = os.path.join(DATA_DIR, "parveen_experiment_state.json")
+LEGACY_STATE_FILE = os.path.join(DATA_DIR, "single_contact_experiment_state.json")
 
-CANONICAL_TARGET_PHONE = "+919790171303"
-RAW_TARGET_PHONE = "9790171303"
-TARGET_NAME = "Parveen"
-TARGET_ALIASES = ["Parveen", "مومياء", "مومياء ❤️‍🔥❤️", "مومياء ❤️❤️"]
+CANONICAL_TARGET_PHONE = "+14155550142"
+RAW_TARGET_PHONE = "4155550142"
+TARGET_NAME = "Alex Rivera"
+TARGET_ALIASES = ["Alex Rivera", "Alex"]
 MAX_REPLIES = 999999  # Artificial 2-reply cap removed per specification
 
 
 def normalize_phone_number(raw: Optional[str]) -> Optional[str]:
-    """Normalizes phone numbers to canonical E.164 format (+919790171303)."""
+    """Normalizes phone numbers to canonical E.164 format."""
     if not raw:
         return None
     digits = re.sub(r'\D', '', raw)
@@ -59,12 +59,12 @@ class ParveenExperimentService:
 
     def _default_state(self) -> Dict[str, Any]:
         return {
-            "experiment_name": "Parveen Single-Contact WhatsApp Auto-Reply Test",
+            "experiment_name": "Single-Contact WhatsApp Auto-Reply Sandbox",
             "target_contact": {
                 "display_name": TARGET_NAME,
                 "phone_number": RAW_TARGET_PHONE,
                 "canonical_phone": CANONICAL_TARGET_PHONE,
-                "country": "India",
+                "country": "US",
             },
             "is_enabled": True,
             "is_emergency_stopped": False,
@@ -221,7 +221,7 @@ class ParveenExperimentService:
 
     def is_target_contact(self, sender_raw: str, phone_raw: Optional[str] = None) -> bool:
         """
-        Confirms whether the incoming notification originates from Parveen (9790171303).
+        Confirms whether the incoming notification originates from the configured sandbox target contact.
         Fails closed if identity is ambiguous.
         """
         if not sender_raw:
@@ -276,7 +276,7 @@ class ParveenExperimentService:
         return False
 
     def get_parveen_context(self, owner_id: str = "", limit: int = 8, db=None) -> str:
-        """Retrieves recent conversation history specifically with Parveen scoped to owner_id."""
+        """Retrieves recent conversation history specifically with the configured target contact scoped to owner_id."""
         owner_id = require_owner_id(owner_id)
         client = resolve_db(db)
         try:
@@ -288,7 +288,7 @@ class ParveenExperimentService:
                 .execute()
             )
             if not c_res.data:
-                return "Recent Context: Direct 1-on-1 WhatsApp chat with family member Parveen. Tone is concise Tanglish."
+                return f"Recent Context: Direct 1-on-1 WhatsApp chat with {TARGET_NAME}."
 
             contact_id = c_res.data[0]["id"]
             conv_res = (
@@ -299,7 +299,7 @@ class ParveenExperimentService:
                 .execute()
             )
             if not conv_res.data:
-                return "Recent Context: Direct 1-on-1 WhatsApp chat with family member Parveen."
+                return f"Recent Context: Direct 1-on-1 WhatsApp chat with {TARGET_NAME}."
 
             conv_id = conv_res.data[0]["id"]
             m_res = (
@@ -315,45 +315,38 @@ class ParveenExperimentService:
 
             msgs = m_res.data or []
             if not msgs:
-                return "Recent Context: Direct 1-on-1 chat with Parveen. Replies are typically concise Tanglish with 'maa'."
+                return f"Recent Context: Direct 1-on-1 chat with {TARGET_NAME}."
 
-            lines = ["--- RECENT CONVERSATION WITH PARVEEN ---"]
+            lines = [f"--- RECENT CONVERSATION WITH {TARGET_NAME.upper()} ---"]
             for m in reversed(msgs):
                 b = (m.get("body") or "").strip()
                 if b and b != "<Media omitted>":
-                    role = "You" if m.get("direction") == "outgoing" else "Parveen"
+                    role = "You" if m.get("direction") == "outgoing" else TARGET_NAME
                     lines.append(f"{role}: {b}")
             lines.append("----------------------------------------")
             return "\n".join(lines)
         except Exception as e:
-            logger.error(f"Error fetching Parveen context for {owner_id}: {e}")
-            return "Recent Context: Direct 1-on-1 WhatsApp chat with Parveen."
+            logger.error(f"Error fetching target context for {owner_id}: {e}")
+            return f"Recent Context: Direct 1-on-1 WhatsApp chat with {TARGET_NAME}."
 
     async def generate_personalized_reply(self, incoming_text: str, owner_id: str = "", db=None) -> Dict[str, Any]:
-        """Generates an authentic personalized response using Parveen-specific writing style for owner_id."""
+        """Generates a personalized response using contact-specific writing style for owner_id."""
         owner_id = require_owner_id(owner_id)
         client = resolve_db(db)
         history_context = self.get_parveen_context(owner_id=owner_id, limit=6, db=client)
 
         system_prompt = (
-            "You are replying to your close family member Parveen on WhatsApp.\n"
-            "You are participating in a single-contact automated reply experiment.\n\n"
-            "EXACT PARVEEN WRITING STYLE RULES:\n"
-            "1. Language: Tanglish (Tamil words written in English alphabet) mixed naturally with English.\n"
-            "2. Tone: Affectionate, concise, direct, family respectful.\n"
-            "3. Honorific: Use 'maa' where natural (e.g. 'Seri maa', 'Vanthutaennn maa').\n"
-            "4. Length: Very short (1 to 8 words). Do NOT write paragraphs or essay responses.\n"
-            "5. Examples of replies:\n"
-            "   - When asked 'W r u' or 'Anga irukiga': 'Train la..express' / 'Vanthutaennn' / 'Thakkolam vara porromm'\n"
-            "   - When asked 'Eppa varuviga': '6 maniku varuvan' / 'Nemili poittu varanum'\n"
-            "   - When asked about availability: 'Classla iruken' / 'Ok thaa..'\n"
-            "   - When asked about a file/photo: 'Clear aah send pannu maa' / 'Sheik aa anupunga'\n"
-            "   - When asked about someone's number: 'Ippo share panren'\n"
-            "6. NEVER invent appointments, promises, financial commitments, or fake details.\n"
-            "7. Output ONLY the WhatsApp reply message text. No quotes, no preamble, no explanations."
+            f"You are replying to {TARGET_NAME} on WhatsApp.\n"
+            "You are participating in a single-contact automated reply sandbox.\n\n"
+            "WRITING STYLE RULES:\n"
+            "1. Language: Match the contact's preferred language and recent chat history.\n"
+            "2. Tone: Natural, concise, conversational.\n"
+            "3. Length: Very short (1 to 10 words). Do NOT write paragraphs or essay responses.\n"
+            "4. NEVER invent appointments, promises, financial commitments, or fake details.\n"
+            "5. Output ONLY the WhatsApp reply message text. No quotes, no preamble, no explanations."
         )
 
-        user_content = f"{history_context}\n\nIncoming WhatsApp Message from Parveen: \"{incoming_text}\"\n\nYour natural reply:"
+        user_content = f"{history_context}\n\nIncoming WhatsApp Message from {TARGET_NAME}: \"{incoming_text}\"\n\nYour natural reply:"
 
         response = await ai_manager.generate_response(
             messages=[{"role": "user", "content": user_content}],
@@ -543,8 +536,8 @@ class ParveenExperimentService:
                 client.table("reply_drafts").insert(draft_row).execute()
 
             log_activity(
-                event_type="PARVEEN_EXPERIMENT_REPLY",
-                description=f"Generated reply for Parveen: '{generated_reply}' via {provider}.",
+                event_type="EXPERIMENT_REPLY",
+                description=f"Generated reply for {TARGET_NAME}: '{generated_reply}' via {provider}.",
                 metadata={"notification_id": notification_id, "reply": generated_reply, "result": submission_result},
                 owner_id=owner_id,
             )

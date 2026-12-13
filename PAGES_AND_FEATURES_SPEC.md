@@ -26,7 +26,7 @@ This document provides a comprehensive breakdown of all **10 Pages/Views** and *
 
 ### Visibility
 * **Desktop**: Left navigation sidebar (width: 256px / 64 tailwind units), fixed and persistent.
-* **Mobile (Redmi Note 13 Pro 5G / Responsive)**:
+* **Mobile (Android Companion / Responsive)**:
   * Top sticky App Bar with Brand Icon, App Name ("ChatPilot AI"), Hamburger Menu button, and quick "Simulate" test button.
   * Slide-out navigation drawer with backdrop blur when hamburger is clicked.
 
@@ -43,7 +43,7 @@ This document provides a comprehensive breakdown of all **10 Pages/Views** and *
 10. **Settings** (Icon: `Settings`)
 
 ### Persistent Sidebar Footer
-* User Profile row: Avatar ("T"), Name ("Thoufikur Rahman"), status dot ("Online").
+* User Profile row: Avatar ("T"), Name ("Jordan Lee"), status dot ("Online").
 * Live Watcher & Android Bridge status pill: e.g. "Android Bridge: Active".
 
 ---
@@ -52,7 +52,7 @@ This document provides a comprehensive breakdown of all **10 Pages/Views** and *
 
 ### Identifier: `overview`
 ### Purpose
-The executive command center. Gives Thoufikur a 5-second summary of auto-reply status, pending messages, active AI quotas, and quick system controls.
+The executive command center. Gives Jordan a 5-second summary of auto-reply status, pending messages, active AI quotas, and quick system controls.
 
 ### Visual Elements & Components
 1. **Header Section**:
@@ -67,7 +67,7 @@ The executive command center. Gives Thoufikur a 5-second summary of auto-reply s
      * "Import WhatsApp Chat" (opens Importer Modal).
 
 2. **Top Metric Summary Cards (4 Cards)**:
-   * **Card 1: Selected Contacts**: e.g. `1 Active` (Parveen) / `14 Total Contacts`.
+   * **Card 1: Selected Contacts**: e.g. `1 Active` (Alex Rivera) / `14 Total Contacts`.
    * **Card 2: Pending Approval**: e.g. `0 Drafts Waiting` (shows badge if > 0).
    * **Card 3: Auto-Replies Sent**: e.g. `2 Replied Today` (respecting 2-message safety limit).
    * **Card 4: Security Shield**: e.g. `100% Guarded` (0 high-risk leaks, OTP/bank filters active).
@@ -87,29 +87,29 @@ The executive command center. Gives Thoufikur a 5-second summary of auto-reply s
 
 ### Identifier: `assistant`
 ### Purpose
-A ChatGPT / Claude style executive assistant interface. Allows Thoufikur to ask questions about his chat history, draft and test replies, inspect pending decisions, and summarize daily chats without sending anything to real contacts.
+A ChatGPT / Claude style executive assistant interface. Allows Jordan to ask questions about his chat history, draft and test replies, inspect pending decisions, and summarize daily chats without sending anything to real contacts.
 
 ### Visual Elements & Components
 1. **Left Sessions Drawer / Sidebar (Desktop & Collapsible Mobile)**:
    * Header: "Ask ChatPilot" + "New Chat" (`+`) button.
-   * Sessions List: Scrollable list of chat sessions with titles (e.g., "Summary of Parveen's messages", "Project deadlines inquiry") and timestamps.
+   * Sessions List: Scrollable list of chat sessions with titles (e.g., "Summary of Alex Rivera's messages", "Project deadlines inquiry") and timestamps.
    * Bottom Safety Note: "Private Sandbox: Messages here are never sent to contacts."
 
 2. **Main Chat Stream Panel**:
    * Header: "Executive AI Assistant" + Provider Pills ("Groq • Gemini Active").
    * Welcome Screen (when chat is empty):
      * Bot Avatar illustration.
-     * Greeting: "What can I help you with, Thoufikur?"
+     * Greeting: "What can I help you with, Jordan?"
      * 4 Quick Action Prompt Cards:
        * "What happened today?" (Daily WhatsApp summary)
        * "What needs my attention?" (Pending decisions & high-priority messages)
        * "Who is waiting for my reply?" (Unanswered questions)
        * "Draft a casual holding reply" (Tanglish natural holding text)
    * Message Bubbles:
-     * User Bubble: Right-aligned, colored container with Thoufikur's prompt.
+     * User Bubble: Right-aligned, colored container with Jordan's prompt.
      * Assistant Bubble: Left-aligned with Bot avatar, clean typography, formatted markdown, and metadata pill ("Generated via Groq • 840ms").
      * Copy Button on assistant replies with "Copied!" check feedback.
-     * Context Chips: If a message had a contact attached (e.g. `Attached: Parveen`), a badge appears above the message.
+     * Context Chips: If a message had a contact attached (e.g. `Attached: Alex Rivera`), a badge appears above the message.
    * Thinking State: Animated pulse / spinner ("ChatPilot is analyzing message context...").
 
 3. **Bottom Floating Composer**:
@@ -125,7 +125,7 @@ A ChatGPT / Claude style executive assistant interface. Allows Thoufikur to ask 
 
 ### Identifier: `reply-inbox`
 ### Purpose
-Human-in-the-loop review station. When Global Auto-Reply is OFF, or when a contact requires approval, AI drafts appear here for Thoufikur to review, edit, approve, or reject.
+Human-in-the-loop review station. When Global Auto-Reply is OFF, or when a contact requires approval, AI drafts appear here for Jordan to review, edit, approve, or reject.
 
 ### Visual Elements & Components
 1. **Top Filter Tabs**:
@@ -135,7 +135,7 @@ Human-in-the-loop review station. When Global Auto-Reply is OFF, or when a conta
 
 2. **Split-Screen Master-Detail Layout**:
    * **Left Column (List of Incoming Messages & Drafts)**:
-     * Contact Name (e.g., "Parveen / مومياء").
+     * Contact Name (e.g., "Alex Rivera / Alex Rivera").
      * Time ago (e.g., "3m ago").
      * Incoming snippet (e.g., "Eppa varuviga?").
      * Generated Draft preview.
@@ -150,7 +150,7 @@ Human-in-the-loop review station. When Global Auto-Reply is OFF, or when a conta
        * Sensitive Data Check: "No OTP / Banking info detected".
      * AI Draft Response Card:
        * Model used: e.g., `Groq (qwen/qwen3.8-27b) • 780ms`.
-       * Textarea: Pre-filled with AI draft, editable by Thoufikur.
+       * Textarea: Pre-filled with AI draft, editable by Jordan.
        * Action Bar:
          * "Edit Draft" toggle button.
          * "Reject" button (red outline/subtle).
@@ -171,8 +171,8 @@ Manage contacts, assign AI personalities, and enable auto-reply for selected ind
    * Selection Filter: "All" / "Selected Only" / "Auto-Reply Enabled".
 
 2. **Contacts Table / Grid Cards**:
-   * Contact Avatar & Display Name (e.g., "Parveen").
-   * WhatsApp JID / Phone Number (e.g., `+919790171303`).
+   * Contact Avatar & Display Name (e.g., "Alex Rivera").
+   * WhatsApp JID / Phone Number (e.g., `+14155550142`).
    * **Is Selected Toggle**: Explicit checkbox / switch marking this contact eligible for ChatPilot processing.
    * **Auto-Reply Toggle**: Independent toggle per contact.
    * **Language Setting**: Dropdown: `Auto` / `Tanglish (Family)` / `English (Professional)`.
@@ -205,7 +205,7 @@ Manage WhatsApp groups. By design, groups have auto-reply disabled by default to
 Manage specific facts, relationship context, and rules that the AI remembers for each contact.
 
 ### Visual Elements & Components
-1. **Contact Filter Dropdown**: Select contact (e.g., "Parveen").
+1. **Contact Filter Dropdown**: Select contact (e.g., "Alex Rivera").
 2. **Memory Fact Cards**:
    * Key: e.g., `relationship`, Value: `Mother / Close family member`.
    * Key: `honorific`, Value: `Always call 'maa'`.
@@ -245,7 +245,7 @@ Real-time chronological timeline of everything the system does.
 2. **Timeline Feed**:
    * Event badge (Green = Sent, Blue = Drafted, Red = Blocked).
    * Timestamp (e.g., `17:04:41 • 26 Nov 2026`).
-   * Event Title: e.g., `Generated draft reply for Parveen`.
+   * Event Title: e.g., `Generated draft reply for Alex Rivera`.
    * Detailed Metadata JSON drawer: Shows provider used, latency in ms, notification ID, and matched rules.
 
 ---
@@ -254,10 +254,10 @@ Real-time chronological timeline of everything the system does.
 
 ### Identifier: `dataset-audit`
 ### Purpose
-Inspects imported WhatsApp chat exports (e.g., Parveen's 477 messages) and analyzes Thoufikur's natural writing patterns.
+Inspects imported WhatsApp chat exports (e.g., Alex Rivera's 477 messages) and analyzes Jordan's natural writing patterns.
 
 ### Visual Elements & Components
-1. **Dataset Header**: Total messages analyzed (`477 Messages with Parveen`).
+1. **Dataset Header**: Total messages analyzed (`477 Messages with Alex Rivera`).
 2. **Style Profile Metrics**:
    * Dominant Language: `Tanglish (78%) / English (22%)`.
    * Average Reply Length: `3.4 Words`.
@@ -281,14 +281,14 @@ System settings, appearance customization, Android 15 companion setup, and priva
    * Mode: `Light` / `Dark` / `System`.
    * Accent Colors: `Emerald Green`, `Teal`, `Violet Indigo`, `Sapphire Blue`, `Warm Amber`, `Monochrome Slate`.
 3. **Android Companion**:
-   * Target Device Info Card: `Redmi Note 13 Pro 5G (Android 15) • ADB: n7fyu84lpv4989ha`.
+   * Target Device Info Card: `Android Companion (Android 15) • ADB: n7fyu84lpv4989ha`.
    * Android 15 Notification Setup Walkthrough cards (Restricted Settings, Notification Access, Reverse Port).
    * Webhook Endpoint Card: `http://127.0.0.1:8000/api/webhooks/whatsapp`.
 4. **Privacy & Safety**:
    * Personal WhatsApp Zero-Ban Guarantee statement.
    * High-risk sensitive information redaction rules (OTPs, banking).
 5. **About**:
-   * App version (`v1.0.0`), Author (`Thoufikur Rahman`), Tech stack.
+   * App version (`v1.0.0`), Author (`Jordan Lee`), Tech stack.
 
 ---
 
@@ -299,7 +299,7 @@ System settings, appearance customization, Android 15 companion setup, and priva
 Send a mock WhatsApp notification directly into the pipeline to test AI reply generation without requiring anyone to send a real message.
 
 ### Elements
-* Dropdown: "Select Contact to Simulate" (Parveen / Other).
+* Dropdown: "Select Contact to Simulate" (Alex Rivera / Other).
 * Textarea: "Incoming Message Text" (e.g., `Eppa varuviga?`).
 * Checkbox: "Simulate Native Reply Action (RemoteInput)".
 * Action Button: "Inject Simulated Notification".
@@ -343,6 +343,6 @@ Once you finish designing your screens in Google Stitch, here is how you can sha
 ### What I Will Do Once You Share Your Design:
 1. I will replace the current visual styles with your exact colors, themes, cards, and layouts.
 2. I will build and test the frontend bundle.
-3. I will re-package the Android APK and deploy it directly to your connected Redmi Note 13 Pro 5G.
+3. I will re-package the Android APK and deploy it directly to your connected Android Companion.
 4. I will verify that all views render cleanly on both Desktop and Android.
-5. Then we will proceed with the live verification test with Parveen (`+919790171303`).
+5. Then we will proceed with the live verification test with Alex Rivera (`+14155550142`).

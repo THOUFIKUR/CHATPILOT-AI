@@ -164,7 +164,7 @@ export const DatasetAuditView: React.FC = () => {
           <div className="p-3.5 bg-[#f5f3f0] rounded-xl border border-[#c6c6cb]/40 font-mono text-xs space-y-2">
             <div className="flex justify-between font-bold">
               <span className="text-[#ac3400]">TARGET CORRESPONDENT:</span>
-              <span className="text-[#1b1c1a]">Parveen (Mother)</span>
+              <span className="text-[#1b1c1a]">Alex Rivera (Sample Profile)</span>
             </div>
             <div className="flex justify-between">
               <span className="text-[#76777c]">CADENCE:</span>

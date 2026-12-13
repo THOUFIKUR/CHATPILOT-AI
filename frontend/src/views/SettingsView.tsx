@@ -246,7 +246,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ user, onLogout }) =>
 
   const handleEmergencyStop = async () => {
     try {
-      await api.emergencyStopParveen();
+      await api.emergencyStopAutomation();
       setAutoReply(false);
       setSaved(true);
       setTimeout(() => setSaved(false), 2000);

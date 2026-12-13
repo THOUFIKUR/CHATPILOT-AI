@@ -393,7 +393,7 @@ export const GroupsView: React.FC<GroupsViewProps> = ({ user }) => {
                 </label>
                 <input
                   type="text"
-                  placeholder="e.g. SVCE 2026-2030 Students"
+                  placeholder="e.g. Product Launch Team"
                   value={formName}
                   onChange={(e) => setFormName(e.target.value)}
                   className="w-full p-2.5 bg-[#fbf9f6] border border-[#c6c6cb] rounded-xl font-serif text-sm focus:outline-none focus:border-[#1b1c1a]"

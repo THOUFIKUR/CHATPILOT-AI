@@ -6,8 +6,8 @@
 -- ============================================================================
 -- Summary of changes:
 --   1. Consolidates legacy records owned by 87f9f3d6-c0ac-493d-be13-36403ef5558f
---      (thoufikur@chatpilot.local) into canonical owner 2b1d6345-be7c-44e6-ac31-3db4e9145b44
---      (thoufikurrahaman@gmail.com) without touching any other auth users.
+--      (legacy local owner) into canonical owner 2b1d6345-be7c-44e6-ac31-3db4e9145b44
+--      (canonical primary account) without touching any other auth users.
 --   2. Adds per-device companion auth columns/indexes (devices.token_hash,
 --      unique (owner_id, device_identifier)) and per-user AI provider key
 --      column (ai_providers.custom_api_key) + app_settings(owner_id) uniqueness.

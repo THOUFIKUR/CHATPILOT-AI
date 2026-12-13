@@ -88,7 +88,8 @@ export const AssistantChatView: React.FC = () => {
   
   // Model & contact context
   const [selectedModel, setSelectedModel] = useState('Groq: Qwen 3.8-27b');
-  const [selectedContact, setSelectedContact] = useState<string>('Parveen');
+  const [selectedContact, setSelectedContact] = useState<string>('All Contacts');
+  const [contactOptions, setContactOptions] = useState<string[]>(['All Contacts']);
   const [showAttachMenu, setShowAttachMenu] = useState(false);
   const [showModelMenu, setShowModelMenu] = useState(false);
   const [copiedId, setCopiedId] = useState<string | null>(null);
@@ -200,6 +201,12 @@ export const AssistantChatView: React.FC = () => {
     loadSessions();
     loadConnectors();
     loadActiveModel();
+    api.getContacts().then((list) => {
+      if (Array.isArray(list)) {
+        const names = list.map((c: any) => c.display_name).filter(Boolean);
+        setContactOptions(['All Contacts', ...Array.from(new Set(names)).slice(0, 15)]);
+      }
+    }).catch(() => {});
   }, []);
 
   useEffect(() => {
@@ -683,7 +690,7 @@ export const AssistantChatView: React.FC = () => {
                       handleSendMessage();
                     }
                   }}
-                  placeholder="How can I help you today? (e.g. 'Make Parveen auto reply and select', 'Search my Drive', or attach files)"
+                  placeholder="How can I help you today? (e.g. 'Enable auto-reply for Alex', 'Search my Drive', or attach files)"
                   className="w-full bg-transparent resize-none text-base text-[#1b1c1a] placeholder:text-[#76777c] focus:outline-none"
                 />
 
@@ -829,8 +836,8 @@ export const AssistantChatView: React.FC = () => {
                     </button>
 
                     {showAttachMenu && (
-                      <div className="absolute left-10 bottom-24 z-30 w-44 bg-white border border-[#c6c6cb] rounded-xl shadow-lg p-1 space-y-0.5">
-                        {['Parveen', 'Afiza 🌷🤍', 'All Contacts'].map(c => (
+                      <div className="absolute left-10 bottom-24 z-30 w-44 max-h-56 overflow-y-auto bg-white border border-[#c6c6cb] rounded-xl shadow-lg p-1 space-y-0.5">
+                        {contactOptions.map(c => (
                           <button
                             key={c}
                             onClick={() => { setSelectedContact(c); setShowAttachMenu(false); }}
@@ -879,11 +886,11 @@ export const AssistantChatView: React.FC = () => {
               {/* Suggestions pills */}
               <div className="flex flex-wrap justify-center gap-2 pt-2">
                 {[
-                  "Enable Parveen's auto-reply",
-                  "Disable Afiza",
+                  "Enable auto-reply for Alex",
+                  "Pause replies for Maya",
                   "Search my Drive for project doc",
                   "Show my calendar for tomorrow",
-                  "What did Parveen message today?"
+                  "What did Alex message today?"
                 ].map((s, i) => (
                   <button
                     key={i}
@@ -1162,8 +1169,8 @@ export const AssistantChatView: React.FC = () => {
                   </button>
 
                   {showAttachMenu && (
-                    <div className="absolute left-4 bottom-14 z-30 w-44 bg-white border border-[#c6c6cb] rounded-xl shadow-lg p-1 space-y-0.5">
-                      {['Parveen', 'Afiza 🌷🤍', 'All Contacts'].map(c => (
+                    <div className="absolute left-4 bottom-14 z-30 w-44 max-h-56 overflow-y-auto bg-white border border-[#c6c6cb] rounded-xl shadow-lg p-1 space-y-0.5">
+                      {contactOptions.map(c => (
                         <button
                           key={c}
                           onClick={() => { setSelectedContact(c); setShowAttachMenu(false); }}

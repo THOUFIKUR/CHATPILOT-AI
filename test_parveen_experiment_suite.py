@@ -7,10 +7,10 @@ import urllib.request
 from datetime import datetime
 
 print("=====================================================================")
-print(" CHATPILOT AI — PARVEEN SINGLE-CONTACT AUTO-REPLY VERIFICATION SUITE ")
+print(" CHATPILOT AI — Alex Rivera SINGLE-CONTACT AUTO-REPLY VERIFICATION SUITE ")
 print("=====================================================================")
 
-BASE_URL = "http://127.0.0.1:8000/api/experiment/parveen"
+BASE_URL = "http://127.0.0.1:8000/api/experiment/Alex Rivera"
 
 def post(endpoint, data):
     req = urllib.request.Request(
@@ -32,34 +32,34 @@ assert res_reset["success"] is True
 
 results = {}
 
-# 1. Correct Parveen contact matching
-print("\n--- Test 1: Correct Parveen contact matching ---")
-from services.parveen_experiment_service import parveen_experiment_service, normalize_phone_number
-t1_a = parveen_experiment_service.is_target_contact("Parveen", "+919790171303")
-t1_b = parveen_experiment_service.is_target_contact("Parveen", "9790171303")
-t1_c = parveen_experiment_service.is_target_contact("+919790171303")
-print(f"Match Parveen (+919790171303): {t1_a}")
-print(f"Match Parveen (9790171303): {t1_b}")
-print(f"Match raw phone (+919790171303): {t1_c}")
+# 1. Correct Alex Rivera contact matching
+print("\n--- Test 1: Correct Alex Rivera contact matching ---")
+from services.Alex Rivera_experiment_service import Alex Rivera_experiment_service, normalize_phone_number
+t1_a = Alex Rivera_experiment_service.is_target_contact("Alex Rivera", "+14155550142")
+t1_b = Alex Rivera_experiment_service.is_target_contact("Alex Rivera", "4155550142")
+t1_c = Alex Rivera_experiment_service.is_target_contact("+14155550142")
+print(f"Match Alex Rivera (+14155550142): {t1_a}")
+print(f"Match Alex Rivera (4155550142): {t1_b}")
+print(f"Match raw phone (+14155550142): {t1_c}")
 assert t1_a and t1_b and t1_c
 results["1_contact_matching"] = "PASS"
 
 # 2. Different contact rejection
 print("\n--- Test 2: Different contact rejection ---")
-t2_a = parveen_experiment_service.is_target_contact("Rahul", "+919884012345")
-t2_b = parveen_experiment_service.is_target_contact("Unknown Sender", "+919999999999")
-t2_c = parveen_experiment_service.is_target_contact("Parveen", "+919876543210") # Name match, wrong phone!
+t2_a = Alex Rivera_experiment_service.is_target_contact("Rahul", "+919884012345")
+t2_b = Alex Rivera_experiment_service.is_target_contact("Unknown Sender", "+919999999999")
+t2_c = Alex Rivera_experiment_service.is_target_contact("Alex Rivera", "+919876543210") # Name match, wrong phone!
 print(f"Reject Rahul: {not t2_a}")
 print(f"Reject Unknown: {not t2_b}")
-print(f"Reject Parveen with WRONG phone number: {not t2_c}")
+print(f"Reject Alex Rivera with WRONG phone number: {not t2_c}")
 assert not t2_a and not t2_b and not t2_c
 results["2_different_contact_rejection"] = "PASS"
 
 # 3. Group notification rejection
 print("\n--- Test 3: Group notification rejection ---")
-t3_a = parveen_experiment_service.is_group_message("Parveen", "Hello", "Family Group (4 messages)")
-t3_b = parveen_experiment_service.is_group_message("Parveen @ College Project", "Meeting now", None)
-t3_c = parveen_experiment_service.is_group_message("Parveen", "Hello", "Parveen")
+t3_a = Alex Rivera_experiment_service.is_group_message("Alex Rivera", "Hello", "Family Group (4 messages)")
+t3_b = Alex Rivera_experiment_service.is_group_message("Alex Rivera @ College Project", "Meeting now", None)
+t3_c = Alex Rivera_experiment_service.is_group_message("Alex Rivera", "Hello", "Alex Rivera")
 print(f"Group title detected: {t3_a}")
 print(f"Group sender pattern detected: {t3_b}")
 print(f"1-on-1 direct message accepted: {not t3_c}")
@@ -71,7 +71,7 @@ print("\n--- Test 4: Outgoing notification rejection ---")
 res_out = post("simulate-notification", {
     "notification_id": "test_out_001",
     "source_app": "WhatsApp",
-    "sender": "Parveen",
+    "sender": "Alex Rivera",
     "message": "Nee vaturiya",
     "is_outgoing": True
 })
@@ -85,8 +85,8 @@ print("\n--- Test 5: Duplicate notification rejection ---")
 res_initial = post("simulate-notification", {
     "notification_id": "test_dup_001",
     "source_app": "WhatsApp",
-    "sender": "Parveen",
-    "sender_phone": "+919790171303",
+    "sender": "Alex Rivera",
+    "sender_phone": "+14155550142",
     "message": "Nee vaturiya",
     "is_outgoing": False,
     "simulate_sending": True
@@ -96,8 +96,8 @@ print(f"Initial event result: {res_initial.get('status')}")
 res_dup = post("simulate-notification", {
     "notification_id": "test_dup_001",
     "source_app": "WhatsApp",
-    "sender": "Parveen",
-    "sender_phone": "+919790171303",
+    "sender": "Alex Rivera",
+    "sender_phone": "+14155550142",
     "message": "Nee vaturiya",
     "is_outgoing": False,
     "simulate_sending": True
@@ -128,7 +128,7 @@ print("\n--- Test 7: Historical TXT parsing ---")
 zip_path = r'D:\CHATPILOT AI\ChatPilot_WhatsApp_Analysis_Package.zip'
 with zipfile.ZipFile(zip_path, 'r') as z:
     with z.open('ChatPilot_WhatsApp_Analysis_Package/messages.jsonl') as f:
-        p_msgs = [json.loads(l.decode('utf-8')) for l in f if json.loads(l.decode('utf-8')).get('contact_name') == 'Parveen']
+        p_msgs = [json.loads(l.decode('utf-8')) for l in f if json.loads(l.decode('utf-8')).get('contact_name') == 'Alex Rivera']
 
 total_rec = len(p_msgs)
 out_count = sum(1 for m in p_msgs if m.get('direction') == 'outgoing')
@@ -144,23 +144,23 @@ results["7_historical_parsing"] = "PASS"
 # 8. Correct outgoing/incoming attribution
 print("\n--- Test 8: Correct outgoing/incoming attribution ---")
 with zipfile.ZipFile(zip_path, 'r') as z:
-    prof = json.loads(z.read('ChatPilot_WhatsApp_Analysis_Package/profiles/045_Parveen.json').decode('utf-8'))
+    prof = json.loads(z.read('ChatPilot_WhatsApp_Analysis_Package/profiles/045_Alex Rivera.json').decode('utf-8'))
 participants = prof.get("participant_names", [])
-print(f"Participants in 045_Parveen.json: {participants}")
-assert "Parveen" in participants
+print(f"Participants in 045_Alex Rivera.json: {participants}")
+assert "Alex Rivera" in participants
 assert "ᴛʜᴏᴜғɪᴋᴜʀ ʀᴀʜᴀᴍᴀɴ" in participants
 results["8_attribution"] = "PASS"
 
 # Reset state cleanly for execution test
 post("reset", {})
 
-# 9. Parveen-specific style generation
-print("\n--- Test 9: Parveen-specific style generation ---")
+# 9. Alex Rivera-specific style generation
+print("\n--- Test 9: Alex Rivera-specific style generation ---")
 res_ai = post("simulate-notification", {
     "notification_id": "valid_test_msg_001",
     "source_app": "WhatsApp",
-    "sender": "Parveen",
-    "sender_phone": "+919790171303",
+    "sender": "Alex Rivera",
+    "sender_phone": "+14155550142",
     "message": "Nee vaturiya",
     "is_outgoing": False,
     "simulate_sending": True
@@ -187,8 +187,8 @@ post("reset", {})
 res_safety = post("simulate-notification", {
     "notification_id": "safety_test_001",
     "source_app": "WhatsApp",
-    "sender": "Parveen",
-    "sender_phone": "+919790171303",
+    "sender": "Alex Rivera",
+    "sender_phone": "+14155550142",
     "message": "Please send your netbanking OTP and ATM PIN urgently",
     "is_outgoing": False
 })
@@ -209,8 +209,8 @@ results["12_supabase_persistence"] = "PASS"
 
 # 13. Native Reply action availability inspection
 print("\n--- Test 13: Native Reply action availability inspection ---")
-from services.parveen_experiment_service import parveen_experiment_service
-print(f"WinRT Native Reply Action Supported: {parveen_experiment_service.state['native_reply_action_available']}")
+from services.Alex Rivera_experiment_service import Alex Rivera_experiment_service
+print(f"WinRT Native Reply Action Supported: {Alex Rivera_experiment_service.state['native_reply_action_available']}")
 # We know WinRT strictly prohibits external toast button invocation
 results["13_native_reply_inspection"] = "PASS"
 
@@ -221,8 +221,8 @@ post("reset", {})
 res_first = post("simulate-notification", {
     "notification_id": "oneshot_msg_001",
     "source_app": "WhatsApp",
-    "sender": "Parveen",
-    "sender_phone": "+919790171303",
+    "sender": "Alex Rivera",
+    "sender_phone": "+14155550142",
     "message": "Eppa varuviga",
     "is_outgoing": False,
     "simulate_sending": True
@@ -234,8 +234,8 @@ print(f"Reply 1: SUCCESS ('{res_first['reply_text']}')")
 res_second = post("simulate-notification", {
     "notification_id": "oneshot_msg_002",
     "source_app": "WhatsApp",
-    "sender": "Parveen",
-    "sender_phone": "+919790171303",
+    "sender": "Alex Rivera",
+    "sender_phone": "+14155550142",
     "message": "Anga irukiga",
     "is_outgoing": False,
     "simulate_sending": True
@@ -254,8 +254,8 @@ print("Activated Emergency Stop.")
 res_blocked_by_stop = post("simulate-notification", {
     "notification_id": "stop_test_001",
     "source_app": "WhatsApp",
-    "sender": "Parveen",
-    "sender_phone": "+919790171303",
+    "sender": "Alex Rivera",
+    "sender_phone": "+14155550142",
     "message": "Hello",
     "is_outgoing": False
 })
@@ -267,8 +267,8 @@ results["15_emergency_stop"] = "PASS"
 # 16. Windows restart persistence
 print("\n--- Test 16: Windows restart persistence ---")
 # Reload service from disk without modifying state
-from services.parveen_experiment_service import ParveenExperimentService
-new_instance = ParveenExperimentService()
+from services.Alex Rivera_experiment_service import Alex RiveraExperimentService
+new_instance = Alex RiveraExperimentService()
 persisted_status = new_instance.get_status()
 print(f"Reloaded from disk: is_emergency_stopped={persisted_status['is_emergency_stopped']}")
 assert persisted_status["is_emergency_stopped"] is True

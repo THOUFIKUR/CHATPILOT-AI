@@ -40,8 +40,8 @@ for conn in connectors[:3]:
 print("\n=== 5. SIMULATE INCOMING MESSAGE & BOT GENERATION ===")
 try:
     sim_result = post_json('/diagnostics/simulate', {
-        'sender_name': 'Parveen',
-        'message': 'Hi Thoufikur, are you free this evening for a quick call?'
+        'sender_name': 'Alex Rivera',
+        'message': 'Hi Jordan, are you free this evening for a quick call?'
     })
     print("Simulated Auto-Reply Engine result:", sim_result)
 except Exception as e:

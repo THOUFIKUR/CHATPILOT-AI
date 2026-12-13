@@ -23,3 +23,9 @@ frontend/src-tauri/gen/
 *.apk
 *.zip
 *.log
+backend/backups/
+backend/data/*state*.json
+backup_*.json
+backup_*.sql
+78_chats_*.json
+audit_78_chats_*.json

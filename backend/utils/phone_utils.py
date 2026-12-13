@@ -17,12 +17,12 @@ def normalize_phone_e164(phone: Optional[str], default_country: str = "auto") ->
        
     2. India (+91):
        - National number is 10 digits (usually starts with 6, 7, 8, 9).
-       - Local with leading zero: '09790171303' (11 digits) -> '+919790171303'
-       - Local 10 digits: '9790171303' -> '+919790171303'
-       - With 00 prefix: '00919790171303' -> '+919790171303'
-       - Raw with country code: '919790171303' -> '+919790171303'
-       - International with redundant zero: '+9109790171303' -> '+919790171303'
-       - Already E.164: '+919790171303' -> '+919790171303'
+       - Local with leading zero: '09800000101' (11 digits) -> '+919800000101'
+       - Local 10 digits: '9800000101' -> '+919800000101'
+       - With 00 prefix: '00919800000101' -> '+919800000101'
+       - Raw with country code: '919800000101' -> '+919800000101'
+       - International with redundant zero: '+9109800000101' -> '+919800000101'
+       - Already E.164: '+919800000101' -> '+919800000101'
        
     3. Other International numbers:
        - Preserved as +<digits> without corrupting length.
@@ -69,10 +69,10 @@ def normalize_phone_e164(phone: Optional[str], default_country: str = "auto") ->
             return f"+91{sub}"
         return f"+91{sub}"
     elif not has_plus and digits.startswith("0") and len(digits) == 11 and digits[1] in "6789":
-        # Local Indian format with leading 0: 09790171303 -> +919790171303
+        # Local Indian format with leading 0: 09800000101 -> +919800000101
         return f"+91{digits[1:]}"
     elif not has_plus and len(digits) == 10 and digits[0] in "6789":
-        # Standard Indian 10-digit mobile -> +919790171303
+        # Standard Indian 10-digit mobile -> +919800000101
         return f"+91{digits}"
 
     # 3. Default fallback for other E.164 numbers

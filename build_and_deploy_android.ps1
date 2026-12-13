@@ -7,7 +7,7 @@ param (
 )
 
 Write-Host "=====================================================================" -ForegroundColor Cyan
-Write-Host " CHATPILOT AI -- ANDROID DEPLOYMENT (REDMI NOTE 13 PRO 5G / USB)" -ForegroundColor Cyan
+Write-Host " CHATPILOT AI -- ANDROID DEPLOYMENT (USB COMPANION)" -ForegroundColor Cyan
 Write-Host "=====================================================================" -ForegroundColor Cyan
 
 # 1. Check for ADB Device Connection

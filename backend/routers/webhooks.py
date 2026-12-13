@@ -9,11 +9,6 @@ from auth_dependencies import AuthenticatedUser, get_companion_device_owner
 from database import get_supabase, log_activity
 from services.reply_service import reply_engine
 from utils.phone_utils import normalize_phone_e164, phones_match
-from services.parveen_experiment_service import (
-    TARGET_ALIASES,
-    RAW_TARGET_PHONE,
-    CANONICAL_TARGET_PHONE,
-)
 
 logger = logging.getLogger(__name__)
 
@@ -35,24 +30,6 @@ def clean_dedup_cache():
     expired = [k for k, v in _cross_platform_dedup_cache.items() if now - v["timestamp"] > 120]
     for k in expired:
         _cross_platform_dedup_cache.pop(k, None)
-
-def is_parveen_target(sender: str, title: str = "") -> bool:
-    """Checks if sender or title matches Parveen canonical targets or aliases."""
-    s = (sender or "").strip()
-    t = (title or "").strip()
-    
-    for alias in TARGET_ALIASES:
-        if alias.lower() in s.lower() or alias.lower() in t.lower():
-            return True
-        if alias in s or alias in t:
-            return True
-            
-    if RAW_TARGET_PHONE in s or RAW_TARGET_PHONE in t:
-        return True
-    if CANONICAL_TARGET_PHONE in s or CANONICAL_TARGET_PHONE in t:
-        return True
-        
-    return False
 
 def _normalize_text(val: str) -> str:
     """Normalize unicode, strip emojis/punctuation, collapse spaces, and lowercase."""
@@ -95,7 +72,6 @@ def find_contact_in_db(sender: str, title: str = "", sender_phone: str = "", own
     Safe contact matching in strict priority order, scoped strictly by owner_id:
       1. Verified/provided phone number (canonical E.164 normalization supporting +966 and +91)
       2. Exact normalized display_name match
-      3. Controlled alias match (Parveen / مومياء)
     Returns (contact_dict_or_none, status_reason_or_none).
     Never guesses when multiple distinct contacts match.
     """
@@ -141,18 +117,6 @@ def find_contact_in_db(sender: str, title: str = "", sender_phone: str = "", own
             if len(exact_matches) == 1:
                 return exact_matches[0], None
             if len(exact_matches) > 1:
-                return None, "ambiguous_contact"
-
-        # 3. Controlled alias match (Parveen canonical aliases)
-        if is_parveen_target(sender, title):
-            parveen_matches = [c for c in all_c if is_parveen_target(c.get("display_name") or "", "")]
-            if len(parveen_matches) == 1:
-                return parveen_matches[0], None
-            # Prefer canonical 'Parveen' record if both Parveen and Arabic alias exist
-            canonical = [c for c in parveen_matches if (c.get("display_name") or "").strip().lower() == "parveen"]
-            if len(canonical) == 1:
-                return canonical[0], None
-            if parveen_matches:
                 return None, "ambiguous_contact"
 
         return None, "contact_not_found"

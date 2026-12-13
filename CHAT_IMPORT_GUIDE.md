@@ -11,7 +11,7 @@
 1. Click **Import WhatsApp (.txt)** on the sidebar.
 2. Select your exported `.txt` file.
 3. ChatPilot will parse all dates, timestamps, and senders.
-4. Choose which sender is **YOU** (e.g. Thoufikur Rahman).
+4. Choose which sender is **YOU** (e.g. Jordan Lee).
 5. Confirm the Contact name.
 6. Click **Confirm & Import Chat**.
 7. All messages, summaries, and outgoing writing samples are automatically populated into the database!
