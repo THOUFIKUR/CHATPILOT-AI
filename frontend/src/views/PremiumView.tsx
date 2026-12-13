@@ -189,6 +189,9 @@ export const PremiumView: React.FC = () => {
 
   const isPremium = Boolean(status?.is_premium);
   const sub = status?.subscription;
+  const isLifetime =
+    sub?.last_payment_status === 'lifetime' ||
+    sub?.payment_method_summary === 'Lifetime Premium';
   const priceDisplay = billingCycle === 'yearly' ? '₹599' : '₹79';
   const periodLabel = billingCycle === 'yearly' ? '/year' : '/month';
 
@@ -270,16 +273,24 @@ export const PremiumView: React.FC = () => {
                 )}
               </div>
               <h2 className="font-serif text-xl font-bold">
-                ChatPilot Premium ({sub?.billing_cycle === 'yearly' ? 'Yearly — ₹599/yr' : 'Monthly — ₹79/mo'})
+                ChatPilot Premium (
+                {isLifetime
+                  ? 'Lifetime Access'
+                  : sub?.billing_cycle === 'yearly'
+                  ? 'Yearly — ₹599/yr'
+                  : 'Monthly — ₹79/mo'}
+                )
               </h2>
               <p className="text-xs text-[#46464b]">
-                {sub?.cancel_at_period_end
+                {isLifetime
+                  ? 'Lifetime Premium access — active forever with no renewal needed.'
+                  : sub?.cancel_at_period_end
                   ? `Access remains active until ${formatDate(sub?.current_period_end)}.`
                   : `Current period renews on ${formatDate(sub?.current_period_end)}.`}
               </p>
             </div>
 
-            {!sub?.cancel_at_period_end && (
+            {!isLifetime && !sub?.cancel_at_period_end && (
               <div>
                 {!confirmCancel ? (
                   <button
@@ -323,7 +334,9 @@ export const PremiumView: React.FC = () => {
             <div>
               <p className="font-mono text-[10px] uppercase text-[#76777c]">Current Period</p>
               <p className="font-medium mt-0.5">
-                {formatDate(sub?.current_period_start)} → {formatDate(sub?.current_period_end)}
+                {isLifetime
+                  ? 'Lifetime (No expiry)'
+                  : `${formatDate(sub?.current_period_start)} → ${formatDate(sub?.current_period_end)}`}
               </p>
             </div>
           </div>
@@ -534,7 +547,11 @@ export const PremiumView: React.FC = () => {
             </ul>
             <div className="pt-2">
               {isPremium ? (
-                sub?.billing_cycle === billingCycle ? (
+                isLifetime ? (
+                  <span className="inline-block px-3 py-1.5 rounded-lg bg-emerald-100 text-[11px] font-semibold text-emerald-800">
+                    Active Plan (Lifetime)
+                  </span>
+                ) : sub?.billing_cycle === billingCycle ? (
                   <span className="inline-block px-3 py-1.5 rounded-lg bg-emerald-100 text-[11px] font-semibold text-emerald-800">
                     Active Plan ({billingCycle === 'yearly' ? 'Yearly — ₹599/yr' : 'Monthly — ₹79/mo'})
                   </span>

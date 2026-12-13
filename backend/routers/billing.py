@@ -327,6 +327,8 @@ async def cancel_subscription(
     sub = get_user_subscription(current_user.id, db=db)
     if sub.get("plan_tier") != "premium":
         raise HTTPException(status_code=400, detail="No active Premium subscription to cancel")
+    if sub.get("last_payment_status") == "lifetime" or sub.get("payment_method_summary") == "Lifetime Premium":
+        raise HTTPException(status_code=400, detail="Lifetime Premium subscriptions do not expire or require cancellation")
 
     db.table("user_subscriptions").update({
         "status": "cancelled",
