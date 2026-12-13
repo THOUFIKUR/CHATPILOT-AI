@@ -12,7 +12,6 @@ import uvicorn
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from posthog import Posthog
-from posthog.integrations.asgi import PosthogASGIMiddleware
 from database import initialize_default_data
 from routers import (
     contacts, groups, conversations, memory, ai, replies, 
@@ -52,9 +51,6 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
-
-if posthog_client is not None:
-    app.add_middleware(PosthogASGIMiddleware, client=posthog_client)
 
 @app.middleware("http")
 async def capture_api_failures(request: Request, call_next):
