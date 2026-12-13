@@ -1,4 +1,4 @@
-param(
+﻿param(
     [string]$backendUrl = "http://127.0.0.1:8000"
 )
 
@@ -19,6 +19,101 @@ try {
 } catch {
     Write-Host "[ERROR] ChatPilot Backend is not reachable at $backendUrl" -ForegroundColor Red
     Write-Host "Please start the backend: cd 'D:\CHATPILOT AI\backend'; python -m uvicorn main:app --host 127.0.0.1 --port 8000" -ForegroundColor Yellow
+    Exit 1
+}
+
+# 2. Load Companion Auth Credentials (Device Token or User Bearer Token)
+$deviceId = if ($env:CHATPILOT_DEVICE_ID) { $env:CHATPILOT_DEVICE_ID.Trim() } else { "" }
+$deviceToken = if ($env:CHATPILOT_DEVICE_TOKEN) { $env:CHATPILOT_DEVICE_TOKEN.Trim() } else { "" }
+$accessToken = if ($env:CHATPILOT_ACCESS_TOKEN) { $env:CHATPILOT_ACCESS_TOKEN.Trim() } else { "" }
+
+$authFileCandidates = @(
+    (Join-Path $PSScriptRoot ".companion_auth"),
+    (Join-Path $env:LOCALAPPDATA "ChatPilot\.companion_auth")
+)
+
+foreach ($authFile in $authFileCandidates) {
+    if (($deviceId -and $deviceToken) -or $accessToken) { break }
+    if (Test-Path -LiteralPath $authFile) {
+        try {
+            $rawAuth = (Get-Content -LiteralPath $authFile -Raw -Encoding UTF8).Trim()
+            if ($rawAuth.StartsWith("{")) {
+                $parsedAuth = $rawAuth | ConvertFrom-Json
+                if (-not $deviceId -and $parsedAuth.device_id) { $deviceId = "$($parsedAuth.device_id)".Trim() }
+                if (-not $deviceId -and $parsedAuth.CHATPILOT_DEVICE_ID) { $deviceId = "$($parsedAuth.CHATPILOT_DEVICE_ID)".Trim() }
+                if (-not $deviceToken -and $parsedAuth.device_token) { $deviceToken = "$($parsedAuth.device_token)".Trim() }
+                if (-not $deviceToken -and $parsedAuth.CHATPILOT_DEVICE_TOKEN) { $deviceToken = "$($parsedAuth.CHATPILOT_DEVICE_TOKEN)".Trim() }
+                if (-not $accessToken -and $parsedAuth.access_token) { $accessToken = "$($parsedAuth.access_token)".Trim() }
+                if (-not $accessToken -and $parsedAuth.CHATPILOT_ACCESS_TOKEN) { $accessToken = "$($parsedAuth.CHATPILOT_ACCESS_TOKEN)".Trim() }
+            } else {
+                foreach ($line in ($rawAuth -split "`r?`n")) {
+                    $trimmed = $line.Trim()
+                    if (-not $trimmed -or $trimmed.StartsWith("#")) { continue }
+                    $eqIdx = $trimmed.IndexOf("=")
+                    if ($eqIdx -gt 0) {
+                        $k = $trimmed.Substring(0, $eqIdx).Trim()
+                        $v = $trimmed.Substring($eqIdx + 1).Trim().Trim("'`"")
+                        switch ($k) {
+                            "CHATPILOT_DEVICE_ID"     { if (-not $deviceId) { $deviceId = $v } }
+                            "device_id"               { if (-not $deviceId) { $deviceId = $v } }
+                            "CHATPILOT_DEVICE_TOKEN"  { if (-not $deviceToken) { $deviceToken = $v } }
+                            "device_token"            { if (-not $deviceToken) { $deviceToken = $v } }
+                            "CHATPILOT_ACCESS_TOKEN"  { if (-not $accessToken) { $accessToken = $v } }
+                            "access_token"            { if (-not $accessToken) { $accessToken = $v } }
+                        }
+                    }
+                }
+            }
+            Write-Host "[OK] Loaded companion auth from $authFile" -ForegroundColor Green
+        } catch {
+            Write-Host "[WARN] Failed to parse ${authFile}: $_" -ForegroundColor Yellow
+        }
+    }
+}
+
+if (-not (($deviceId -and $deviceToken) -or $accessToken)) {
+    Write-Host ""
+    Write-Host "[AUTH] No companion credentials found in environment or .companion_auth." -ForegroundColor Yellow
+    $inputDeviceId = (Read-Host "Enter Device ID (CHATPILOT_DEVICE_ID) or press Enter to use Bearer access token").Trim()
+    if ($inputDeviceId) {
+        $secToken = Read-Host "Enter Device Token (CHATPILOT_DEVICE_TOKEN)" -AsSecureString
+        $bstr = [System.Runtime.InteropServices.Marshal]::SecureStringToBSTR($secToken)
+        try {
+            $inputDeviceToken = ([System.Runtime.InteropServices.Marshal]::PtrToStringAuto($bstr)).Trim()
+        } finally {
+            [System.Runtime.InteropServices.Marshal]::ZeroFreeBSTR($bstr)
+        }
+        if ($inputDeviceToken) {
+            $deviceId = $inputDeviceId
+            $deviceToken = $inputDeviceToken
+            $saveChoice = (Read-Host "Save device credentials to local .companion_auth? (y/N)").Trim()
+            if ($saveChoice -match "^[yY]") {
+                $localAuthPath = Join-Path $PSScriptRoot ".companion_auth"
+                @{ device_id = $deviceId; device_token = $deviceToken } | ConvertTo-Json | Set-Content -LiteralPath $localAuthPath -Encoding UTF8
+                Write-Host "[OK] Saved credentials to $localAuthPath (keep untracked!)" -ForegroundColor Green
+            }
+        }
+    } else {
+        $secAccess = Read-Host "Enter Bearer Access Token (CHATPILOT_ACCESS_TOKEN)" -AsSecureString
+        $bstr = [System.Runtime.InteropServices.Marshal]::SecureStringToBSTR($secAccess)
+        try {
+            $accessToken = ([System.Runtime.InteropServices.Marshal]::PtrToStringAuto($bstr)).Trim()
+        } finally {
+            [System.Runtime.InteropServices.Marshal]::ZeroFreeBSTR($bstr)
+        }
+    }
+}
+
+$authHeaders = @{}
+if ($deviceId -and $deviceToken) {
+    $authHeaders["X-Device-Id"] = $deviceId
+    $authHeaders["X-Device-Token"] = $deviceToken
+    Write-Host "[OK] Authenticated via Companion Device headers (Device ID: $deviceId)" -ForegroundColor Green
+} elseif ($accessToken) {
+    $authHeaders["Authorization"] = "Bearer $accessToken"
+    Write-Host "[OK] Authenticated via User Bearer token" -ForegroundColor Green
+} else {
+    Write-Host "[ERROR] Companion authentication is required (set CHATPILOT_DEVICE_ID + CHATPILOT_DEVICE_TOKEN, CHATPILOT_ACCESS_TOKEN, or .companion_auth)." -ForegroundColor Red
     Exit 1
 }
 
@@ -163,12 +258,21 @@ while ($true) {
                 $webResp = Invoke-WebRequest -Uri "$backendUrl/api/webhooks/whatsapp" `
                     -Method Post `
                     -ContentType "application/json; charset=utf-8" `
+                    -Headers $authHeaders `
                     -Body ([System.Text.Encoding]::UTF8.GetBytes($jsonPayload)) `
                     -UseBasicParsing
                 $utf8Json = [System.Text.Encoding]::UTF8.GetString($webResp.RawContentStream.ToArray())
                 $response = $utf8Json | ConvertFrom-Json
             } catch {
-                Write-Host "  [ERROR] Webhook call failed: $_" -ForegroundColor Red
+                $statusCode = $null
+                if ($_.Exception.Response -and $_.Exception.Response.StatusCode) {
+                    $statusCode = [int]$_.Exception.Response.StatusCode
+                }
+                if ($statusCode -eq 401 -or $statusCode -eq 403) {
+                    Write-Host "  [AUTH ERROR] HTTP $statusCode -- Companion credentials rejected or revoked. Re-pair device or update .companion_auth / env vars." -ForegroundColor Red
+                } else {
+                    Write-Host "  [ERROR] Webhook call failed: $_" -ForegroundColor Red
+                }
                 continue
             }
 
