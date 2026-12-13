@@ -17,6 +17,7 @@ import {
   Globe
 } from 'lucide-react';
 import { api, API_BASE, fetchApi } from '../lib/api';
+import { trackEvent } from '../lib/analytics';
 import { TutorialVideoModal } from '../components/TutorialVideoModal';
 import {
   supabase,
@@ -119,6 +120,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ user, onLogout, onRe
     setActiveModel({ provider_name: provider, model_name: model });
     try {
       await api.setActiveModel({ provider_name: provider, model_name: model });
+      trackEvent('settings_updated', { setting_key: 'active_model', provider, model });
       setSaved(true);
       setTimeout(() => setSaved(false), 2000);
     } catch (e) {
@@ -207,6 +209,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ user, onLogout, onRe
     setAutoReply(nextVal);
     try {
       await api.toggleAutoReply(nextVal);
+      trackEvent('auto_reply_toggled', { enabled: nextVal, source: 'settings' });
       setSaved(true);
       setTimeout(() => setSaved(false), 2000);
     } catch (e) {
@@ -228,6 +231,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ user, onLogout, onRe
       };
       setRawSettings(nextSettings);
       await api.updateSettings(nextSettings);
+      trackEvent('settings_updated', { setting_key: 'reply_delay_seconds' });
       setSaved(true);
       setTimeout(() => setSaved(false), 2000);
     } catch (e) {
@@ -249,6 +253,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ user, onLogout, onRe
       };
       setRawSettings(nextSettings);
       await api.updateSettings(nextSettings);
+      trackEvent('settings_updated', { setting_key: 'timezone' });
       // Sync with billing subscription timezone if endpoint is available
       await fetchApi('/billing/timezone', {
         method: 'POST',
@@ -285,6 +290,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ user, onLogout, onRe
       };
       setRawSettings(nextSettings);
       await api.updateSettings(nextSettings);
+      trackEvent('settings_updated', { setting_key: 'tutorial_completed' });
     } catch (e) {
       console.error('Failed to persist tutorial completion:', e);
     } finally {

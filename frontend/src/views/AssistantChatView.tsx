@@ -36,6 +36,7 @@ import {
   Mic
 } from 'lucide-react';
 import { api, fetchApi } from '../lib/api';
+import { trackEvent } from '../lib/analytics';
 
 interface AttachedFile {
   id: string;
@@ -304,6 +305,7 @@ export const AssistantChatView: React.FC = () => {
         method: 'POST',
         body: JSON.stringify({ title: 'New chat' })
       });
+      trackEvent('assistant_chat_started', { source: 'new_chat_button' });
       skipNextLoadRef.current = newSession.id;
       setSessions(prev => [newSession, ...prev]);
       setActiveSessionId(newSession.id);
@@ -338,6 +340,7 @@ export const AssistantChatView: React.FC = () => {
     e.stopPropagation();
     try {
       await fetchApi(`/assistant/sessions/${sessionId}`, { method: 'DELETE' });
+      trackEvent('assistant_chat_deleted');
       const nextSessions = sessions.filter(s => s.id !== sessionId);
       setSessions(nextSessions);
       if (activeSessionId === sessionId) {
@@ -415,6 +418,17 @@ export const AssistantChatView: React.FC = () => {
     setMessages(prev => [...prev, userMsg]);
     setLoading(true);
 
+    const resolvedProvider = selectedModel.toLowerCase().includes('gemini')
+      ? 'gemini'
+      : selectedModel.toLowerCase().includes('openrouter')
+        ? 'openrouter'
+        : 'groq';
+    const resolvedModel = selectedModel.toLowerCase().includes('gemini')
+      ? 'gemini-flash-lite-latest'
+      : selectedModel.toLowerCase().includes('openrouter')
+        ? 'deepseek/deepseek-chat'
+        : 'qwen/qwen3.8-27b';
+
     try {
       let currentId = activeSessionId;
       if (!currentId || currentId.startsWith('session-')) {
@@ -426,17 +440,31 @@ export const AssistantChatView: React.FC = () => {
         skipNextLoadRef.current = currentId;
         setActiveSessionId(currentId);
         setSessions(prev => [newSession, ...prev.filter(s => !String(s.id).startsWith('session-'))]);
+        trackEvent('assistant_chat_started', { source: 'first_message' });
       }
+
+      trackEvent('assistant_message_sent', {
+        provider: resolvedProvider,
+        model: resolvedModel,
+        has_attachments: currentAttachments.length > 0,
+        attachment_count: currentAttachments.length,
+        has_contact_filter: Boolean(selectedContact),
+      });
 
       const data = await fetchApi(`/assistant/sessions/${currentId}/messages`, {
         method: 'POST',
         body: JSON.stringify({
           message: text,
           attachments: currentAttachments,
-          provider: selectedModel.toLowerCase().includes('gemini') ? 'gemini' : selectedModel.toLowerCase().includes('openrouter') ? 'openrouter' : 'groq',
-          model: selectedModel.toLowerCase().includes('gemini') ? 'gemini-flash-lite-latest' : selectedModel.toLowerCase().includes('openrouter') ? 'deepseek/deepseek-chat' : 'qwen/qwen3.8-27b',
+          provider: resolvedProvider,
+          model: resolvedModel,
           contact_filter: selectedContact
         })
+      });
+      trackEvent('assistant_message_succeeded', {
+        provider: data?.provider || data?.assistant_message?.metadata?.provider || resolvedProvider,
+        model: data?.model || data?.assistant_message?.metadata?.model || resolvedModel,
+        latency_ms: data?.latency_ms ?? data?.assistant_message?.metadata?.latency_ms,
       });
       if (data.assistant_message) {
         setMessages(prev => [...prev, data.assistant_message]);
@@ -461,6 +489,10 @@ export const AssistantChatView: React.FC = () => {
         setSessions(prev => prev.map(s => s.id === currentId ? { ...s, title: (text || 'Document Review').slice(0, 30) } : s));
       }
     } catch (err: any) {
+      trackEvent('assistant_message_failed', {
+        provider: resolvedProvider,
+        model: resolvedModel,
+      });
       setMessages(prev => [
         ...prev,
         {

@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { X, UploadCloud, CheckCircle2, AlertCircle, FileText, RefreshCw } from 'lucide-react';
 import { api } from '../lib/api';
+import { trackEvent } from '../lib/analytics';
 
 interface ImporterModalProps {
   isOpen: boolean;
@@ -18,7 +19,9 @@ export const ImporterModal: React.FC<ImporterModalProps> = ({ isOpen, onClose, o
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
-    if (!isOpen) {
+    if (isOpen) {
+      trackEvent('import_modal_opened');
+    } else {
       setPreview(null);
       setResult(null);
       setUserSender('');
@@ -51,6 +54,7 @@ export const ImporterModal: React.FC<ImporterModalProps> = ({ isOpen, onClose, o
         setContactName(senders[1] || senders[0]);
       }
     } catch (err: any) {
+      trackEvent('import_failed', { stage: 'preview' });
       setError(err?.message || 'Error reading file');
     } finally {
       setLoading(false);
@@ -61,15 +65,26 @@ export const ImporterModal: React.FC<ImporterModalProps> = ({ isOpen, onClose, o
     if (!preview || !userSender || !contactName) return;
     setImporting(true);
     setError(null);
+    const totalMessages = typeof preview.total_messages === 'number' ? preview.total_messages : 0;
+    const senderCount = Object.keys(preview.senders || {}).length;
+    trackEvent('import_started', {
+      total_messages: totalMessages,
+      sender_count: senderCount,
+    });
     try {
       const res = await api.executeImport({
         messages: preview.parsed_messages,
         user_sender_name: userSender,
         contact_display_name: contactName,
       });
+      trackEvent('import_completed', {
+        total_messages: totalMessages,
+        sender_count: senderCount,
+      });
       setResult(res);
       onSuccess();
     } catch (err: any) {
+      trackEvent('import_failed', { stage: 'execute' });
       setError(err?.message || 'Import failed');
     } finally {
       setImporting(false);
