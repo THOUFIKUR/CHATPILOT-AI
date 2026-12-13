@@ -20,12 +20,18 @@ import {
   Check
 } from 'lucide-react';
 import { api } from '../lib/api';
-import { supabase, getDeviceIdentifier } from '../lib/supabase';
+import {
+  supabase,
+  getDeviceIdentifier,
+  formatSupabaseUser,
+  setAndroidCompanionCredentials,
+  type ChatPilotUser,
+} from '../lib/supabase';
 import { MobileWelcomeView } from './MobileWelcomeView';
 import { isNativeApp, openAuthInSystemBrowser } from '../lib/authBrowser';
 
 interface AuthViewProps {
-  onAuthenticated: (user: any) => void;
+  onAuthenticated: (user: ChatPilotUser, options?: { alreadyPaired?: boolean }) => void;
   initialRevocationMessage?: string | null;
 }
 
@@ -142,19 +148,54 @@ export const AuthView: React.FC<AuthViewProps> = ({
     };
   }, []);
 
-  const handleSuccessfulAuth = (authedUser: any, token: string, refreshToken?: string) => {
+  const syncSessionAndAuthenticate = async (
+    authedUser: any,
+    token: string,
+    refreshToken?: string,
+    companionToken?: string,
+    alreadyPaired = true
+  ) => {
+    const normalizedUser = formatSupabaseUser({
+      id: authedUser?.id,
+      email: authedUser?.email,
+      user_metadata: { full_name: authedUser?.name },
+    });
+
+    if (token && refreshToken) {
+      try {
+        await supabase.auth.setSession({
+          access_token: token,
+          refresh_token: refreshToken,
+        });
+      } catch (e) {
+        console.warn('[AuthView] Supabase setSession note:', e);
+      }
+    }
+
+    if (token) {
+      localStorage.setItem('chatpilot_access_token', token);
+    }
+    if (refreshToken) {
+      localStorage.setItem('chatpilot_refresh_token', refreshToken);
+    }
+    localStorage.setItem('chatpilot_user', JSON.stringify(normalizedUser));
+
+    if (companionToken) {
+      setAndroidCompanionCredentials(device.id, companionToken);
+    }
+
     const params = new URLSearchParams(window.location.search);
     const returnTo = params.get('return_to') || sessionStorage.getItem('chatpilot_return_to');
     if (returnTo && returnTo.startsWith('chatpilot://')) {
       sessionStorage.removeItem('chatpilot_return_to');
-      const callbackTarget = `${returnTo}#access_token=${token}&refresh_token=${refreshToken || ''}&user=${encodeURIComponent(JSON.stringify(authedUser))}`;
+      const callbackTarget = `${returnTo}#access_token=${token}&refresh_token=${refreshToken || ''}&user=${encodeURIComponent(JSON.stringify(normalizedUser))}`;
       setRedirectingToApp(callbackTarget);
       setTimeout(() => {
         window.location.href = callbackTarget;
       }, 300);
       return;
     }
-    onAuthenticated(authedUser);
+    onAuthenticated(normalizedUser, { alreadyPaired });
   };
 
   const handleLogin = async (e: React.FormEvent) => {
@@ -182,9 +223,13 @@ export const AuthView: React.FC<AuthViewProps> = ({
       }
 
       if (res.status === 'success') {
-        localStorage.setItem('chatpilot_access_token', res.session?.access_token || '');
-        localStorage.setItem('chatpilot_user', JSON.stringify(res.user));
-        handleSuccessfulAuth(res.user, res.session?.access_token || '', res.session?.refresh_token);
+        await syncSessionAndAuthenticate(
+          res.user,
+          res.session?.access_token || '',
+          res.session?.refresh_token,
+          res.companion_token || res.device_token,
+          true
+        );
         return;
       }
     } catch (err: any) {
@@ -196,21 +241,14 @@ export const AuthView: React.FC<AuthViewProps> = ({
         });
         if (supaErr) throw supaErr;
         if (supaData?.user && supaData?.session) {
-          const directUser = {
-            id: supaData.user.id,
-            email: supaData.user.email,
-            name:
-              supaData.user.user_metadata?.full_name ||
-              supaData.user.user_metadata?.name ||
-              supaData.user.email?.split('@')[0] ||
-              'Thoufikur',
-          };
-          localStorage.setItem('chatpilot_access_token', supaData.session.access_token);
-          if (supaData.session.refresh_token) {
-            localStorage.setItem('chatpilot_refresh_token', supaData.session.refresh_token);
-          }
-          localStorage.setItem('chatpilot_user', JSON.stringify(directUser));
-          handleSuccessfulAuth(directUser, supaData.session.access_token, supaData.session.refresh_token);
+          const directUser = formatSupabaseUser(supaData.user);
+          await syncSessionAndAuthenticate(
+            directUser,
+            supaData.session.access_token,
+            supaData.session.refresh_token,
+            undefined,
+            false
+          );
           return;
         }
       } catch (directErr: any) {
@@ -235,10 +273,14 @@ export const AuthView: React.FC<AuthViewProps> = ({
       });
 
       if (res.status === 'success') {
-        localStorage.setItem('chatpilot_access_token', res.session?.access_token || '');
-        localStorage.setItem('chatpilot_user', JSON.stringify(res.user));
         setConflictModal(null);
-        onAuthenticated(res.user);
+        await syncSessionAndAuthenticate(
+          res.user,
+          res.session?.access_token || '',
+          res.session?.refresh_token,
+          res.companion_token || res.device_token,
+          true
+        );
       }
     } catch (err: any) {
       setError(err.message || 'Force sign-in failed.');
@@ -269,9 +311,35 @@ export const AuthView: React.FC<AuthViewProps> = ({
       });
 
       if (res.status === 'success') {
-        localStorage.setItem('chatpilot_access_token', res.session?.access_token || '');
-        localStorage.setItem('chatpilot_user', JSON.stringify(res.user));
-        handleSuccessfulAuth(res.user, res.session?.access_token || '', res.session?.refresh_token);
+        let accessToken = res.session?.access_token || '';
+        let refreshToken = res.session?.refresh_token || '';
+        let companionToken = res.companion_token || res.device_token;
+        let resolvedUser = res.user;
+
+        // If /register didn't return an active session token, sign in immediately so requests are authenticated
+        if (!accessToken) {
+          const loginRes = await api.login({
+            email,
+            password,
+            device_name: device.name,
+            device_type: device.type,
+            device_identifier: device.id,
+          });
+          if (loginRes.status === 'success') {
+            accessToken = loginRes.session?.access_token || '';
+            refreshToken = loginRes.session?.refresh_token || '';
+            companionToken = loginRes.companion_token || loginRes.device_token || companionToken;
+            resolvedUser = loginRes.user || resolvedUser;
+          }
+        }
+
+        await syncSessionAndAuthenticate(
+          resolvedUser,
+          accessToken,
+          refreshToken,
+          companionToken,
+          true
+        );
       }
     } catch (err: any) {
       setError(err.message || 'Registration failed.');

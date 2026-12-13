@@ -15,11 +15,17 @@ import {
 } from 'lucide-react';
 import { SecretIndicator } from '../components/SecretIndicator';
 import { api } from '../lib/api';
-import { supabase, getDeviceIdentifier } from '../lib/supabase';
+import {
+  supabase,
+  getDeviceIdentifier,
+  formatSupabaseUser,
+  setAndroidCompanionCredentials,
+  type ChatPilotUser,
+} from '../lib/supabase';
 
 interface MobileWelcomeViewProps {
   onOpenBrowserLogin: () => void;
-  onAuthenticated: (user: any) => void;
+  onAuthenticated: (user: ChatPilotUser, options?: { alreadyPaired?: boolean }) => void;
   isWaitingForCallback?: boolean;
 }
 
@@ -32,13 +38,52 @@ export const MobileWelcomeView: React.FC<MobileWelcomeViewProps> = ({
   const [showInAppLogin, setShowInAppLogin] = useState(false);
 
   // In-app direct login state
-  const [email, setEmail] = useState('thoufikurrahaman@gmail.com');
+  const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const device = getDeviceIdentifier();
+
+  const finalizeMobileLogin = async (
+    userObj: any,
+    accessToken: string,
+    refreshToken?: string,
+    companionToken?: string,
+    alreadyPaired = true
+  ) => {
+    const normalizedUser = formatSupabaseUser({
+      id: userObj?.id,
+      email: userObj?.email,
+      user_metadata: { full_name: userObj?.name },
+    });
+
+    if (accessToken && refreshToken) {
+      try {
+        await supabase.auth.setSession({
+          access_token: accessToken,
+          refresh_token: refreshToken,
+        });
+      } catch (e) {
+        console.warn('[MobileWelcomeView] Supabase setSession note:', e);
+      }
+    }
+
+    if (accessToken) {
+      localStorage.setItem('chatpilot_access_token', accessToken);
+    }
+    if (refreshToken) {
+      localStorage.setItem('chatpilot_refresh_token', refreshToken);
+    }
+    localStorage.setItem('chatpilot_user', JSON.stringify(normalizedUser));
+
+    if (companionToken) {
+      setAndroidCompanionCredentials(device.id, companionToken);
+    }
+
+    onAuthenticated(normalizedUser, { alreadyPaired });
+  };
 
   const handleInAppLogin = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -60,7 +105,7 @@ export const MobileWelcomeView: React.FC<MobileWelcomeViewProps> = ({
       });
 
       if (res.conflict) {
-        // Auto force-switch device
+        // Auto force-switch device on mobile companion
         const forceRes = await api.forceLogin({
           email,
           password,
@@ -69,17 +114,25 @@ export const MobileWelcomeView: React.FC<MobileWelcomeViewProps> = ({
           device_identifier: device.id,
         });
         if (forceRes.status === 'success') {
-          localStorage.setItem('chatpilot_access_token', forceRes.session?.access_token || '');
-          localStorage.setItem('chatpilot_user', JSON.stringify(forceRes.user));
-          onAuthenticated(forceRes.user);
+          await finalizeMobileLogin(
+            forceRes.user,
+            forceRes.session?.access_token || '',
+            forceRes.session?.refresh_token,
+            forceRes.companion_token || forceRes.device_token,
+            true
+          );
           return;
         }
       }
 
       if (res.status === 'success') {
-        localStorage.setItem('chatpilot_access_token', res.session?.access_token || '');
-        localStorage.setItem('chatpilot_user', JSON.stringify(res.user));
-        onAuthenticated(res.user);
+        await finalizeMobileLogin(
+          res.user,
+          res.session?.access_token || '',
+          res.session?.refresh_token,
+          res.companion_token || res.device_token,
+          true
+        );
         return;
       }
     } catch (err: any) {
@@ -91,21 +144,14 @@ export const MobileWelcomeView: React.FC<MobileWelcomeViewProps> = ({
         });
         if (supaErr) throw supaErr;
         if (supaData?.user && supaData?.session) {
-          const directUser = {
-            id: supaData.user.id,
-            email: supaData.user.email,
-            name:
-              supaData.user.user_metadata?.full_name ||
-              supaData.user.user_metadata?.name ||
-              supaData.user.email?.split('@')[0] ||
-              'Thoufikur',
-          };
-          localStorage.setItem('chatpilot_access_token', supaData.session.access_token);
-          if (supaData.session.refresh_token) {
-            localStorage.setItem('chatpilot_refresh_token', supaData.session.refresh_token);
-          }
-          localStorage.setItem('chatpilot_user', JSON.stringify(directUser));
-          onAuthenticated(directUser);
+          const directUser = formatSupabaseUser(supaData.user);
+          await finalizeMobileLogin(
+            directUser,
+            supaData.session.access_token,
+            supaData.session.refresh_token,
+            undefined,
+            false
+          );
           return;
         }
       } catch (directErr: any) {
@@ -181,7 +227,7 @@ export const MobileWelcomeView: React.FC<MobileWelcomeViewProps> = ({
                   required
                   value={email}
                   onChange={(e) => setEmail(e.target.value)}
-                  placeholder="thoufikurrahaman@gmail.com"
+                  placeholder="name@example.com"
                   className="w-full pl-10 pr-3 py-2.5 bg-white border border-[#c6c6cb] rounded-xl text-xs text-[#1b1c1a] focus:outline-none focus:border-[#ac3400]"
                 />
               </div>

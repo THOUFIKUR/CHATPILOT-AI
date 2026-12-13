@@ -1,5 +1,6 @@
 import React from 'react';
 import { SecretIndicator } from './SecretIndicator';
+import { type ChatPilotUser, getUserInitials } from '../lib/supabase';
 import { 
   LayoutDashboard, 
   Bot, 
@@ -24,6 +25,7 @@ interface SidebarProps {
   isOpenMobile?: boolean;
   onCloseMobile?: () => void;
   onLogout?: () => void;
+  user?: ChatPilotUser | null;
 }
 
 export const Sidebar: React.FC<SidebarProps> = ({
@@ -33,7 +35,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onOpenImporter,
   isOpenMobile = false,
   onCloseMobile,
-  onLogout
+  onLogout,
+  user
 }) => {
   const navItems = [
     { id: 'overview', label: 'Overview', icon: LayoutDashboard },
@@ -54,17 +57,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
     }
   };
 
-  const storedUser = (() => {
-    try {
-      const u = localStorage.getItem('chatpilot_user');
-      return u ? JSON.parse(u) : null;
-    } catch {
-      return null;
-    }
-  })();
-
-  const displayName = storedUser?.name || storedUser?.email?.split('@')[0] || 'Thoufikur Rahman';
-  const initials = displayName.substring(0, 2).toUpperCase();
+  const displayName = user?.name || user?.email?.split('@')[0] || 'Account';
+  const initials = getUserInitials(user);
 
   const sidebarBody = (
     <div className="flex flex-col justify-between h-full bg-[#fbf9f6] border-r border-[#c6c6cb]/60 select-none text-[#1b1c1a] font-sans">

@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { Sidebar } from './components/Sidebar';
 import { OverviewView } from './views/OverviewView';
 import { AssistantChatView } from './views/AssistantChatView';
@@ -14,69 +14,198 @@ import { SplashScreen } from './components/SplashScreen';
 import { ImporterModal } from './components/ImporterModal';
 import { SecretIndicator } from './components/SecretIndicator';
 import { api } from './lib/api';
-import { supabase, getDeviceIdentifier } from './lib/supabase';
-import { initDeepLinkListener } from './lib/authBrowser';
-import { Menu, Sparkles, Radio, LogOut } from 'lucide-react';
+import {
+  supabase,
+  getDeviceIdentifier,
+  clearUserSessionState,
+  formatSupabaseUser,
+  getUserInitials,
+  setAndroidCompanionCredentials,
+  type ChatPilotUser,
+} from './lib/supabase';
+import { initDeepLinkListener, isNativeApp } from './lib/authBrowser';
+import { Menu, AlertTriangle, LogOut } from 'lucide-react';
 
 export function App() {
   const [showSplash, setShowSplash] = useState(true);
-  const [user, setUser] = useState<any>(() => {
-    try {
-      const stored = localStorage.getItem('chatpilot_user');
-      const token = localStorage.getItem('chatpilot_access_token');
-      return (stored && token) ? JSON.parse(stored) : null;
-    } catch {
-      return null;
-    }
-  });
+  const [authReady, setAuthReady] = useState(false);
+  const [user, setUser] = useState<ChatPilotUser | null>(null);
   const [revocationMessage, setRevocationMessage] = useState<string | null>(null);
+  const [oauthConflict, setOauthConflict] = useState<{
+    activeDevice: { device_name: string; device_type: string; last_active_at?: string };
+    pendingUser: ChatPilotUser;
+  } | null>(null);
+  const [oauthConflictLoading, setOauthConflictLoading] = useState(false);
 
   const [currentTab, setCurrentTab] = useState('overview');
   const [pendingCount, setPendingCount] = useState(0);
   const [isImporterOpen, setIsImporterOpen] = useState(false);
   const [isMobileDrawerOpen, setIsMobileDrawerOpen] = useState(false);
 
-  // Handle single-device revocation event from api.ts and native deep link callbacks
-  useEffect(() => {
-    // 0. Listen for native deep link auth callback (chatpilot://auth)
-    const cleanupDeepLink = initDeepLinkListener((authedUser) => {
-      console.log('[App] Session established via external browser deep link:', authedUser);
+  const lastUserIdRef = useRef<string | null>(null);
+  const pairedUserIdRef = useRef<string | null>(null);
+  const pairingInFlightRef = useRef<string | null>(null);
+
+  const resetForUserSwitch = useCallback((nextUserId: string) => {
+    if (lastUserIdRef.current && lastUserIdRef.current !== nextUserId) {
+      localStorage.removeItem('chatpilot_global_auto_reply');
+      sessionStorage.clear();
+      setCurrentTab('overview');
+      setPendingCount(0);
+      setIsImporterOpen(false);
+      setIsMobileDrawerOpen(false);
+    }
+    lastUserIdRef.current = nextUserId;
+  }, []);
+
+  const clearAuthAndReset = useCallback((message?: string) => {
+    pairedUserIdRef.current = null;
+    lastUserIdRef.current = null;
+    pairingInFlightRef.current = null;
+    clearUserSessionState();
+    setUser(null);
+    setOauthConflict(null);
+    setCurrentTab('overview');
+    setPendingCount(0);
+    setIsImporterOpen(false);
+    setIsMobileDrawerOpen(false);
+    if (message) {
+      setRevocationMessage(message);
+    }
+  }, []);
+
+  const pairDeviceForSession = useCallback(async (
+    authedUser: ChatPilotUser,
+    options?: { force?: boolean; skipIfAlreadyPaired?: boolean }
+  ) => {
+    if (!authedUser?.id) return false;
+
+    if (options?.skipIfAlreadyPaired && pairedUserIdRef.current === authedUser.id) {
       setUser(authedUser);
-      setRevocationMessage(null);
-    });
+      return true;
+    }
 
-    // Check if returning from Supabase OAuth
-    supabase.auth.getSession().then(({ data: { session } }) => {
-      if (session?.user) {
-        const u = {
-          id: session.user.id,
-          email: session.user.email,
-          name: session.user.user_metadata?.full_name || session.user.user_metadata?.name || session.user.email?.split('@')[0]
-        };
-        localStorage.setItem('chatpilot_access_token', session.access_token);
-        localStorage.setItem('chatpilot_user', JSON.stringify(u));
-        setUser(u);
+    if (pairingInFlightRef.current === authedUser.id && !options?.force) {
+      return true;
+    }
+
+    pairingInFlightRef.current = authedUser.id;
+    const dev = getDeviceIdentifier();
+
+    try {
+      const pairRes = await api.pairDevice({
+        device_identifier: dev.id,
+        device_name: dev.name,
+        device_type: dev.type,
+        force: Boolean(options?.force),
+        force_switch: Boolean(options?.force),
+      });
+
+      if (pairRes?.conflict) {
+        setOauthConflict({
+          activeDevice: pairRes.active_device || { device_name: 'Another Device', device_type: 'desktop' },
+          pendingUser: authedUser,
+        });
+        return false;
       }
+
+      const companionToken = pairRes?.companion_token || pairRes?.device_token;
+      if (companionToken) {
+        setAndroidCompanionCredentials(dev.id, companionToken);
+      }
+
+      resetForUserSwitch(authedUser.id);
+      pairedUserIdRef.current = authedUser.id;
+      localStorage.setItem('chatpilot_user', JSON.stringify(authedUser));
+      setUser(authedUser);
+      setOauthConflict(null);
+      setRevocationMessage(null);
+      return true;
+    } catch (err: any) {
+      const msg = err?.message || '';
+      if (msg === 'session_revoked_by_another_device' || msg.includes('401') || msg.toLowerCase().includes('unauthorized')) {
+        supabase.auth.signOut().catch(() => {});
+        clearAuthAndReset('Your session expired or was revoked. Please sign in again.');
+        return false;
+      }
+      // If backend is temporarily unreachable during cold start, restore verified Supabase user
+      console.warn('[App] /auth/pair-device note:', msg);
+      resetForUserSwitch(authedUser.id);
+      pairedUserIdRef.current = authedUser.id;
+      localStorage.setItem('chatpilot_user', JSON.stringify(authedUser));
+      setUser(authedUser);
+      setOauthConflict(null);
+      setRevocationMessage(null);
+      return true;
+    } finally {
+      if (pairingInFlightRef.current === authedUser.id) {
+        pairingInFlightRef.current = null;
+      }
+    }
+  }, [clearAuthAndReset, resetForUserSwitch]);
+
+  // Handle verified Supabase session restoration, deep links, auth state changes, and revocation
+  useEffect(() => {
+    const isBouncingToNative = () => {
+      if (isNativeApp()) return false;
+      const params = new URLSearchParams(window.location.search);
+      const returnTo = params.get('return_to') || sessionStorage.getItem('chatpilot_return_to');
+      return Boolean(returnTo && returnTo.startsWith('chatpilot://'));
+    };
+
+    // 0. Listen for native deep link auth callback (chatpilot://auth)
+    const cleanupDeepLink = initDeepLinkListener(async (authedUser) => {
+      console.log('[App] Session established via external browser deep link:', authedUser?.email);
+      await pairDeviceForSession(formatSupabaseUser(authedUser));
     });
 
-    const { data: { subscription } } = supabase.auth.onAuthStateChange((event, session) => {
-      if (session?.user && (event === 'SIGNED_IN' || event === 'TOKEN_REFRESHED')) {
-        const u = {
-          id: session.user.id,
-          email: session.user.email,
-          name: session.user.user_metadata?.full_name || session.user.user_metadata?.name || session.user.email?.split('@')[0]
-        };
+    // 1. Restore & verify session authoritatively via Supabase Auth (never trust localStorage alone)
+    supabase.auth.getSession().then(async ({ data: { session } }) => {
+      if (session?.user && !isBouncingToNative()) {
+        const u = formatSupabaseUser(session.user);
         localStorage.setItem('chatpilot_access_token', session.access_token);
-        localStorage.setItem('chatpilot_user', JSON.stringify(u));
-        setUser(u);
+        if (session.refresh_token) {
+          localStorage.setItem('chatpilot_refresh_token', session.refresh_token);
+        }
+        await pairDeviceForSession(u, { skipIfAlreadyPaired: true });
+      } else if (!session) {
+        clearUserSessionState({ clearAndroid: false, preserveReturnTo: true });
+        setUser(null);
+      }
+      setAuthReady(true);
+    }).catch(() => {
+      setAuthReady(true);
+    });
+
+    // 2. React to Supabase Auth state transitions
+    const { data: { subscription } } = supabase.auth.onAuthStateChange(async (event, session) => {
+      if (event === 'SIGNED_OUT') {
+        clearAuthAndReset();
+        return;
+      }
+
+      if (session?.user) {
+        if (isBouncingToNative()) {
+          return;
+        }
+        localStorage.setItem('chatpilot_access_token', session.access_token);
+        if (session.refresh_token) {
+          localStorage.setItem('chatpilot_refresh_token', session.refresh_token);
+        }
+        const u = formatSupabaseUser(session.user);
+
+        if (event === 'TOKEN_REFRESHED') {
+          localStorage.setItem('chatpilot_user', JSON.stringify(u));
+          setUser((prev) => (prev && prev.id === u.id ? u : prev));
+        } else if (event === 'SIGNED_IN') {
+          await pairDeviceForSession(u, { skipIfAlreadyPaired: true });
+        }
       }
     });
 
     const handleRevoked = (e: any) => {
-      localStorage.removeItem('chatpilot_access_token');
-      localStorage.removeItem('chatpilot_user');
-      setUser(null);
-      setRevocationMessage(
+      supabase.auth.signOut().catch(() => {});
+      clearAuthAndReset(
         e.detail?.message || "Your account was signed in on another device. Please log in again to continue."
       );
     };
@@ -87,7 +216,7 @@ export function App() {
       window.removeEventListener('chatpilot:session_revoked', handleRevoked);
       cleanupDeepLink();
     };
-  }, []);
+  }, [clearAuthAndReset, pairDeviceForSession]);
 
   // Periodic heartbeat session validator (every 30 seconds)
   useEffect(() => {
@@ -96,24 +225,26 @@ export function App() {
     const validateActiveSession = async () => {
       try {
         const dev = getDeviceIdentifier();
-        const res = await api.validateSession({ 
+        const res = await api.validateSession({
           device_identifier: dev.id,
-          user_id: user?.id 
         });
         if (res && res.active === false) {
-          localStorage.removeItem('chatpilot_access_token');
-          localStorage.removeItem('chatpilot_user');
-          setUser(null);
-          setRevocationMessage("Your account was signed in on another device. Please log in again to continue.");
+          supabase.auth.signOut().catch(() => {});
+          clearAuthAndReset("Your account was signed in on another device. Please log in again to continue.");
+          return;
         }
-      } catch (err: any) {
-        // If 401, api.ts handles dispatch
+        const companionToken = res?.companion_token || res?.device_token;
+        if (companionToken) {
+          setAndroidCompanionCredentials(dev.id, companionToken);
+        }
+      } catch {
+        // If 401 session_revoked_by_another_device, api.ts dispatches chatpilot:session_revoked
       }
     };
 
     const interval = setInterval(validateActiveSession, 30000);
     return () => clearInterval(interval);
-  }, [user]);
+  }, [user, clearAuthAndReset]);
 
   useEffect(() => {
     if (user) {
@@ -134,9 +265,37 @@ export function App() {
     }
   };
 
-  const handleAuthenticated = (authedUser: any) => {
-    setUser(authedUser);
-    setRevocationMessage(null);
+  const handleAuthenticated = (authedUser: ChatPilotUser, options?: { alreadyPaired?: boolean }) => {
+    const normalized = formatSupabaseUser({
+      id: authedUser.id,
+      email: authedUser.email,
+      user_metadata: { full_name: authedUser.name },
+    });
+    if (options?.alreadyPaired) {
+      resetForUserSwitch(normalized.id);
+      pairedUserIdRef.current = normalized.id;
+      localStorage.setItem('chatpilot_user', JSON.stringify(normalized));
+      setUser(normalized);
+      setOauthConflict(null);
+      setRevocationMessage(null);
+      return;
+    }
+    pairDeviceForSession(normalized);
+  };
+
+  const handleConfirmOAuthSwitch = async () => {
+    if (!oauthConflict) return;
+    setOauthConflictLoading(true);
+    try {
+      await pairDeviceForSession(oauthConflict.pendingUser, { force: true });
+    } finally {
+      setOauthConflictLoading(false);
+    }
+  };
+
+  const handleCancelOAuthSwitch = async () => {
+    await supabase.auth.signOut().catch(() => {});
+    clearAuthAndReset();
   };
 
   const handleLogout = async () => {
@@ -146,27 +305,78 @@ export function App() {
     } catch {
       // ignore
     }
-    localStorage.removeItem('chatpilot_access_token');
-    localStorage.removeItem('chatpilot_user');
-    setUser(null);
+    try {
+      await supabase.auth.signOut();
+    } catch {
+      // ignore
+    }
+    clearAuthAndReset();
   };
 
   // 1. Splash Screen
-  if (showSplash) {
+  if (showSplash || !authReady) {
     return <SplashScreen onComplete={() => setShowSplash(false)} />;
   }
 
   // 2. Authentication Gate (Login / Register / OTP / Device Switch Modal)
   if (!user) {
     return (
-      <AuthView
-        onAuthenticated={handleAuthenticated}
-        initialRevocationMessage={revocationMessage}
-      />
+      <>
+        <AuthView
+          onAuthenticated={handleAuthenticated}
+          initialRevocationMessage={revocationMessage}
+        />
+        {oauthConflict && (
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-xs p-4 animate-in fade-in duration-200">
+            <div className="bg-white border border-[#c6c6cb] rounded-3xl max-w-md w-full p-6 space-y-5 shadow-2xl animate-in zoom-in-95 duration-200">
+              <div className="flex items-center gap-3 text-amber-700">
+                <div className="w-10 h-10 rounded-2xl bg-amber-100 flex items-center justify-center">
+                  <AlertTriangle className="w-5 h-5" />
+                </div>
+                <div>
+                  <h3 className="font-serif text-lg font-bold text-[#1b1c1a]">Active Session Detected</h3>
+                  <p className="text-xs text-[#76777c] font-sans">Single-device policy enforcement</p>
+                </div>
+              </div>
+
+              <p className="text-xs text-[#46464b] leading-relaxed">
+                Your account is currently active on <strong className="text-[#1b1c1a]">{oauthConflict.activeDevice.device_name}</strong> ({oauthConflict.activeDevice.device_type}).
+                To protect your private WhatsApp messages, ChatPilot only allows one active device at a time.
+              </p>
+
+              <div className="p-3 bg-[#fbf9f6] rounded-xl border border-[#ede5dc] text-xs text-[#76777c] space-y-1 font-mono">
+                <div>DEVICE: {oauthConflict.activeDevice.device_name}</div>
+                <div>TYPE: {oauthConflict.activeDevice.device_type.toUpperCase()}</div>
+                <div>STATUS: ACTIVE SESSION</div>
+              </div>
+
+              <div className="flex flex-col sm:flex-row gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={handleCancelOAuthSwitch}
+                  disabled={oauthConflictLoading}
+                  className="flex-1 py-2.5 rounded-xl border border-[#c6c6cb] text-xs font-semibold text-[#46464b] hover:bg-[#f5f3f0] transition"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  onClick={handleConfirmOAuthSwitch}
+                  disabled={oauthConflictLoading}
+                  className="flex-1 py-2.5 rounded-xl bg-[#c84b1a] hover:bg-[#a3370b] text-white text-xs font-serif font-bold shadow-md transition flex items-center justify-center gap-1.5"
+                >
+                  <LogOut className="w-3.5 h-3.5" />
+                  <span>{oauthConflictLoading ? 'Switching...' : 'Sign In Here (Switch)'}</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+      </>
     );
   }
 
-  // 3. Authenticated Dashboard Views
+  // 3. Authenticated Dashboard Views (keyed by user.id for complete state isolation on user switch)
   const renderContent = () => {
     switch (currentTab) {
       case 'overview':
@@ -181,20 +391,23 @@ export function App() {
       case 'groups':
         return <GroupsView />;
       case 'ai-providers':
-        return <AiProvidersView />;
+        return <AiProvidersView user={user} />;
       case 'activity':
         return <ActivityView />;
       case 'dataset-audit':
         return <DatasetAuditView />;
       case 'settings':
-        return <SettingsView />;
+        return <SettingsView user={user} onLogout={handleLogout} />;
       default:
         return <OverviewView onNavigate={(tab) => setCurrentTab(tab)} />;
     }
   };
 
+  const userInitials = getUserInitials(user);
+  const deviceInfo = getDeviceIdentifier();
+
   return (
-    <div className="flex flex-col md:flex-row h-screen bg-[#fbf9f6] text-[#1b1c1a] overflow-hidden font-sans">
+    <div key={user?.id || 'anon'} className="flex flex-col md:flex-row h-screen bg-[#fbf9f6] text-[#1b1c1a] overflow-hidden font-sans">
       {/* Mobile Top App Bar (Curved, Stylish Safe Area Header) */}
       <header className="md:hidden flex flex-col justify-between px-4 pt-[max(env(safe-area-inset-top,0px),1.85rem)] pb-3 bg-[#fbf9f6]/95 backdrop-blur-md border-b border-[#c6c6cb]/50 shrink-0 z-20 shadow-2xs">
         <div className="flex items-center justify-between">
@@ -214,7 +427,7 @@ export function App() {
               <div className="flex items-center gap-1.5">
                 <span className="w-1.5 h-1.5 rounded-full bg-[#ac3400] animate-pulse"></span>
                 <span className="font-mono text-[9px] font-bold uppercase tracking-wider text-[#46464b]">
-                  Redmi Bridge · Online
+                  {deviceInfo.type === 'android' ? 'Android Bridge' : 'Companion Bridge'} · Online
                 </span>
                 <SecretIndicator compact={true} className="ml-1" />
               </div>
@@ -235,10 +448,10 @@ export function App() {
             )}
             <button
               onClick={handleLogout}
-              title="Sign Out"
+              title={`Sign Out (${user.name || user.email})`}
               className="w-8 h-8 rounded-full bg-[#1b1c1a] text-white flex items-center justify-center font-serif text-xs font-bold shadow-2xs hover:bg-[#ac3400] transition active:scale-95"
             >
-              TR
+              {userInitials}
             </button>
           </div>
         </div>
@@ -252,6 +465,8 @@ export function App() {
         onOpenImporter={() => setIsImporterOpen(true)}
         isOpenMobile={isMobileDrawerOpen}
         onCloseMobile={() => setIsMobileDrawerOpen(false)}
+        onLogout={handleLogout}
+        user={user}
       />
 
       {/* Main Responsive Workspace */}

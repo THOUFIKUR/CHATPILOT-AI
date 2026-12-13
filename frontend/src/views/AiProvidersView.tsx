@@ -1,24 +1,28 @@
 import React, { useState, useEffect } from 'react';
 import { 
-  Sliders, 
-  Play, 
-  CheckCircle2, 
-  AlertCircle, 
   RefreshCw, 
-  ShieldCheck, 
-  Zap,
-  Sparkles,
-  Bot,
-  Activity,
-  Layers,
-  Gauge,
-  Cpu,
-  BarChart3,
-  AlertTriangle
+  Bot, 
+  Activity, 
+  Gauge, 
+  Play,
+  KeyRound,
+  Eye,
+  EyeOff,
+  Trash2,
+  ShieldCheck
 } from 'lucide-react';
 import { api } from '../lib/api';
+import { type ChatPilotUser } from '../lib/supabase';
 
-export const AiProvidersView: React.FC = () => {
+interface AiProvidersViewProps {
+  user?: ChatPilotUser | null;
+}
+
+export const AiProvidersView: React.FC<AiProvidersViewProps> = ({ user }) => {
+  const defaultSystemPrompt = user?.name
+    ? `You are ChatPilot AI, acting as ${user.name} in a personal WhatsApp conversation. Be natural, concise, and direct. Match the contact's language and tone.`
+    : "You are ChatPilot AI, acting as the user's personal WhatsApp assistant. Be natural, concise, and direct. Match the contact's language and tone.";
+
   const [providers, setProviders] = useState<any[]>([]);
   const [selectedProvider, setSelectedProvider] = useState<any>(null);
   const [usageData, setUsageData] = useState<any>(null);
@@ -29,9 +33,12 @@ export const AiProvidersView: React.FC = () => {
   const [temperature, setTemperature] = useState(0.7);
   const [maxTokens, setMaxTokens] = useState(150);
   const [topP, setTopP] = useState(1.0);
-  const [systemPrompt, setSystemPrompt] = useState(
-    "You are ChatPilot AI, acting as Thoufikur Rahman in a personal WhatsApp conversation. Be natural, concise, and direct. Match the contact's language and tone."
-  );
+  const [systemPrompt, setSystemPrompt] = useState(defaultSystemPrompt);
+
+  // Optional per-user masked API key input (never hydrated with plaintext from server)
+  const [customApiKey, setCustomApiKey] = useState('');
+  const [showCustomKey, setShowCustomKey] = useState(false);
+  const [clearCustomKey, setClearCustomKey] = useState(false);
 
   // Playground / Test state
   const [testInput, setTestInput] = useState("Hi, are you free to meet tomorrow at 4 PM?");
@@ -40,13 +47,28 @@ export const AiProvidersView: React.FC = () => {
   const [testing, setTesting] = useState(false);
   const [saving, setSaving] = useState(false);
   const [saveSuccess, setSaveSuccess] = useState(false);
+  const [saveError, setSaveError] = useState<string | null>(null);
 
   useEffect(() => {
     loadProviders();
     loadUsageMetrics();
   }, []);
 
-  const loadProviders = async () => {
+  const applyProviderSelection = (prov: any) => {
+    setSelectedProvider(prov);
+    setModel(prov.model_name);
+    const s = prov.settings || {};
+    setTemperature(typeof s.temperature === 'number' ? s.temperature : 0.7);
+    setMaxTokens(typeof s.max_tokens === 'number' ? s.max_tokens : 150);
+    setTopP(typeof s.top_p === 'number' ? s.top_p : 1.0);
+    setSystemPrompt(s.system_prompt || defaultSystemPrompt);
+    setCustomApiKey('');
+    setShowCustomKey(false);
+    setClearCustomKey(false);
+    setSaveError(null);
+  };
+
+  const loadProviders = async (preferredId?: string) => {
     try {
       const data = await api.getProviders();
       const list = data && data.length > 0 ? data : [
@@ -55,8 +77,8 @@ export const AiProvidersView: React.FC = () => {
         { id: '3', provider_name: 'OpenRouter', model_name: 'deepseek/deepseek-chat', is_active: true, priority: 3 },
       ];
       setProviders(list);
-      setSelectedProvider(list[0]);
-      setModel(list[0].model_name);
+      const nextSelected = (preferredId && list.find((p: any) => p.id === preferredId)) || list[0];
+      applyProviderSelection(nextSelected);
     } catch (e) {
       console.error(e);
     }
@@ -75,22 +97,33 @@ export const AiProvidersView: React.FC = () => {
   };
 
   const handleSelectProvider = (prov: any) => {
-    setSelectedProvider(prov);
-    setModel(prov.model_name);
+    applyProviderSelection(prov);
   };
 
   const handleSaveSettings = async () => {
     if (!selectedProvider) return;
     setSaving(true);
+    setSaveError(null);
     try {
-      await api.updateProvider(selectedProvider.id, {
+      const payload: Record<string, any> = {
         model_name: model,
-        settings: { temperature, max_tokens: maxTokens, top_p: topP, system_prompt: systemPrompt }
-      });
+        settings: { temperature, max_tokens: maxTokens, top_p: topP, system_prompt: systemPrompt },
+      };
+      if (clearCustomKey) {
+        payload.custom_api_key = '';
+      } else if (customApiKey.trim()) {
+        payload.custom_api_key = customApiKey.trim();
+      }
+      await api.updateProvider(selectedProvider.id, payload);
+      setCustomApiKey('');
+      setShowCustomKey(false);
+      setClearCustomKey(false);
+      await loadProviders(selectedProvider.id);
       setSaveSuccess(true);
       setTimeout(() => setSaveSuccess(false), 2000);
-    } catch (e) {
+    } catch (e: any) {
       console.error(e);
+      setSaveError(e?.message || 'Failed to save provider settings.');
     } finally {
       setSaving(false);
     }
@@ -204,9 +237,15 @@ export const AiProvidersView: React.FC = () => {
                   </div>
 
                   {/* Model Tag */}
-                  <div className="p-2 rounded-xl bg-[#efeeeb]/70 border border-[#c6c6cb]/40 font-mono text-xs flex justify-between items-center mb-3">
+                  <div className="p-2 rounded-xl bg-[#efeeeb]/70 border border-[#c6c6cb]/40 font-mono text-xs flex justify-between items-center mb-2">
                     <span className="text-[#76777c]">MODEL:</span>
                     <span className="font-bold text-[#1b1c1a] truncate max-w-[200px]">{prov.model_name}</span>
+                  </div>
+                  <div className="px-2 py-1 rounded-lg bg-white/70 border border-[#c6c6cb]/30 font-mono text-[10px] flex justify-between items-center mb-3">
+                    <span className="text-[#76777c]">API KEY:</span>
+                    <span className={`font-bold ${prov.has_custom_key ? 'text-emerald-700' : 'text-[#46464b]'}`}>
+                      {prov.has_custom_key ? 'PERSONAL KEY (••••••••)' : 'PLATFORM DEFAULT'}
+                    </span>
                   </div>
 
                   {/* Real Token Usage Dashboard Inside Provider Card */}
@@ -341,6 +380,73 @@ export const AiProvidersView: React.FC = () => {
               </div>
 
               <div>
+                <div className="flex items-center justify-between mb-1.5">
+                  <label className="font-mono text-xs font-bold uppercase tracking-wider text-[#46464b] flex items-center gap-1.5">
+                    <KeyRound className="w-3.5 h-3.5 text-[#ac3400]" />
+                    <span>Personal API Key (Optional)</span>
+                  </label>
+                  {selectedProvider?.has_custom_key && !clearCustomKey ? (
+                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-50 border border-emerald-200 font-mono text-[10px] font-bold text-emerald-800">
+                      <ShieldCheck className="w-3 h-3" />
+                      Saved (Masked)
+                    </span>
+                  ) : clearCustomKey ? (
+                    <span className="px-2 py-0.5 rounded-full bg-amber-50 border border-amber-200 font-mono text-[10px] font-bold text-amber-800">
+                      Will Revert to Default on Save
+                    </span>
+                  ) : (
+                    <span className="font-mono text-[10px] text-[#76777c]">
+                      Using Platform Default
+                    </span>
+                  )}
+                </div>
+                <div className="flex items-center gap-2">
+                  <div className="relative flex-1 flex items-center">
+                    <input
+                      type={showCustomKey ? 'text' : 'password'}
+                      value={customApiKey}
+                      onChange={(e) => {
+                        setCustomApiKey(e.target.value);
+                        if (clearCustomKey) setClearCustomKey(false);
+                      }}
+                      autoComplete="new-password"
+                      placeholder={
+                        selectedProvider?.has_custom_key && !clearCustomKey
+                          ? '•••••••••••• (leave blank to keep existing key)'
+                          : `Enter your ${selectedProvider?.provider_name || ''} API key (optional)`
+                      }
+                      className="w-full p-2.5 pr-9 bg-[#fbf9f6] border border-[#c6c6cb] rounded-xl font-mono text-xs focus:outline-none focus:border-[#1b1c1a]"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowCustomKey(!showCustomKey)}
+                      className="absolute right-2.5 text-[#76777c] hover:text-[#1b1c1a] p-1"
+                      title={showCustomKey ? 'Hide key' : 'Show key'}
+                    >
+                      {showCustomKey ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                    </button>
+                  </div>
+                  {selectedProvider?.has_custom_key && !clearCustomKey && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setCustomApiKey('');
+                        setClearCustomKey(true);
+                      }}
+                      className="px-2.5 py-2.5 rounded-xl border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-700 font-mono text-[10px] font-bold flex items-center gap-1 transition"
+                      title="Remove saved personal key"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                      <span>Clear</span>
+                    </button>
+                  )}
+                </div>
+                <p className="font-mono text-[10px] text-[#76777c] mt-1">
+                  Keys are write-only and stored encrypted per user; existing secrets are never displayed.
+                </p>
+              </div>
+
+              <div>
                 <label className="font-mono text-xs font-bold uppercase tracking-wider text-[#46464b] block mb-1.5">
                   System Prompt Directive:
                 </label>
@@ -363,6 +469,11 @@ export const AiProvidersView: React.FC = () => {
                 {saveSuccess && (
                   <span className="font-mono text-xs text-[#ac3400] font-bold animate-fade-in-up">
                     Parameters Saved.
+                  </span>
+                )}
+                {saveError && (
+                  <span className="font-mono text-xs text-rose-700 font-bold">
+                    {saveError}
                   </span>
                 )}
               </div>

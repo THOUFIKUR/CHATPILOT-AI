@@ -1,4 +1,4 @@
-import { supabase } from './supabase';
+import { supabase, formatSupabaseUser } from './supabase';
 
 export interface AuthTokens {
   accessToken?: string;
@@ -146,19 +146,13 @@ export async function exchangeAndRestoreSession(
       const user = userRes.data?.user || tokens.user;
 
       if (user) {
-        const formattedUser = {
-          id: user.id,
-          email: user.email,
-          name:
-            user.user_metadata?.full_name ||
-            user.user_metadata?.name ||
-            user.email?.split('@')[0] ||
-            'Thoufikur',
-        };
+        const formattedUser = formatSupabaseUser(user);
 
-        localStorage.setItem('chatpilot_access_token', tokens.accessToken);
-        if (tokens.refreshToken) {
-          localStorage.setItem('chatpilot_refresh_token', tokens.refreshToken);
+        const activeAccessToken = data?.session?.access_token || tokens.accessToken;
+        const activeRefreshToken = data?.session?.refresh_token || tokens.refreshToken;
+        localStorage.setItem('chatpilot_access_token', activeAccessToken);
+        if (activeRefreshToken) {
+          localStorage.setItem('chatpilot_refresh_token', activeRefreshToken);
         }
         localStorage.setItem('chatpilot_user', JSON.stringify(formattedUser));
 
@@ -176,18 +170,12 @@ export async function exchangeAndRestoreSession(
       }
 
       if (data?.session && data?.user) {
-        const formattedUser = {
-          id: data.user.id,
-          email: data.user.email,
-          name:
-            data.user.user_metadata?.full_name ||
-            data.user.user_metadata?.name ||
-            data.user.email?.split('@')[0] ||
-            'Thoufikur',
-        };
+        const formattedUser = formatSupabaseUser(data.user);
 
         localStorage.setItem('chatpilot_access_token', data.session.access_token);
-        localStorage.setItem('chatpilot_refresh_token', data.session.refresh_token);
+        if (data.session.refresh_token) {
+          localStorage.setItem('chatpilot_refresh_token', data.session.refresh_token);
+        }
         localStorage.setItem('chatpilot_user', JSON.stringify(formattedUser));
 
         onAuthenticated(formattedUser);

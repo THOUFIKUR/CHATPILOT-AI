@@ -11,6 +11,148 @@ export const supabase = createClient(SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY, {
   }
 });
 
+export interface ChatPilotUser {
+  id: string;
+  email: string;
+  name: string;
+}
+
+const PRESERVED_LOCAL_STORAGE_KEYS = new Set([
+  'chatpilot_device_id',
+  'chatpilot_theme_mode',
+  'chatpilot_accent_color',
+]);
+
+const EXPLICIT_USER_LOCAL_STORAGE_KEYS = [
+  'chatpilot_access_token',
+  'chatpilot_refresh_token',
+  'chatpilot_user',
+  'chatpilot_global_auto_reply',
+  'chatpilot_companion_token',
+];
+
+export function formatSupabaseUser(user: any): ChatPilotUser {
+  const email = user?.email || '';
+  const name =
+    user?.user_metadata?.full_name ||
+    user?.user_metadata?.name ||
+    (email ? email.split('@')[0] : '') ||
+    'User';
+  return {
+    id: user?.id || '',
+    email,
+    name,
+  };
+}
+
+export function getUserInitials(user?: { name?: string; email?: string } | null): string {
+  const raw = (user?.name || user?.email?.split('@')[0] || '').trim();
+  if (!raw) return 'U';
+  const parts = raw.split(/\s+/).filter(Boolean);
+  if (parts.length >= 2) {
+    return (parts[0][0] + parts[1][0]).toUpperCase();
+  }
+  return raw.substring(0, 2).toUpperCase();
+}
+
+export function setAndroidCompanionCredentials(deviceId: string, companionToken?: string | null): void {
+  if (!deviceId || !companionToken) return;
+  try {
+    const bridge = (window as any).AndroidApp;
+    if (bridge && typeof bridge.setCompanionCredentials === 'function') {
+      bridge.setCompanionCredentials(deviceId, companionToken);
+    }
+  } catch (e) {
+    console.warn('[Auth] AndroidApp.setCompanionCredentials note:', e);
+  }
+}
+
+export function clearAndroidCompanionCredentials(): void {
+  try {
+    const bridge = (window as any).AndroidApp;
+    if (bridge && typeof bridge.clearCompanionCredentials === 'function') {
+      bridge.clearCompanionCredentials();
+    }
+  } catch (e) {
+    console.warn('[Auth] AndroidApp.clearCompanionCredentials note:', e);
+  }
+}
+
+/**
+ * Clears all user-specific cached auth and UI state across storage and native bridge
+ * while preserving device identifier and global theme preferences.
+ */
+export function clearUserSessionState(options?: {
+  clearAndroid?: boolean;
+  preserveReturnTo?: boolean;
+}): void {
+  try {
+    for (const key of EXPLICIT_USER_LOCAL_STORAGE_KEYS) {
+      localStorage.removeItem(key);
+    }
+    const keysToRemove: string[] = [];
+    for (let i = 0; i < localStorage.length; i++) {
+      const key = localStorage.key(i);
+      if (!key || PRESERVED_LOCAL_STORAGE_KEYS.has(key)) continue;
+      if (key.startsWith('sb-') || key.startsWith('chatpilot_')) {
+        keysToRemove.push(key);
+      }
+    }
+    for (const key of keysToRemove) {
+      localStorage.removeItem(key);
+    }
+  } catch (e) {
+    console.warn('[Auth] Failed clearing localStorage:', e);
+  }
+
+  try {
+    const returnTo = options?.preserveReturnTo ? sessionStorage.getItem('chatpilot_return_to') : null;
+    sessionStorage.clear();
+    if (returnTo) {
+      sessionStorage.setItem('chatpilot_return_to', returnTo);
+    }
+  } catch (e) {
+    console.warn('[Auth] Failed clearing sessionStorage:', e);
+  }
+
+  if (options?.clearAndroid !== false) {
+    clearAndroidCompanionCredentials();
+  }
+}
+
+/**
+ * Resolves a valid Bearer access token from the active Supabase session,
+ * refreshing automatically if expired or within 60s of expiry.
+ */
+export async function getFreshAccessToken(): Promise<string | null> {
+  try {
+    const { data: { session } } = await supabase.auth.getSession();
+    if (session) {
+      const expiresAtMs = (session.expires_at ?? 0) * 1000;
+      if (expiresAtMs > 0 && expiresAtMs - Date.now() < 60_000) {
+        const { data: refreshed, error } = await supabase.auth.refreshSession();
+        if (!error && refreshed?.session?.access_token) {
+          localStorage.setItem('chatpilot_access_token', refreshed.session.access_token);
+          if (refreshed.session.refresh_token) {
+            localStorage.setItem('chatpilot_refresh_token', refreshed.session.refresh_token);
+          }
+          return refreshed.session.access_token;
+        }
+      }
+      if (session.access_token) {
+        if (localStorage.getItem('chatpilot_access_token') !== session.access_token) {
+          localStorage.setItem('chatpilot_access_token', session.access_token);
+        }
+        return session.access_token;
+      }
+    }
+  } catch (e) {
+    console.warn('[Auth] Session token retrieval note:', e);
+  }
+
+  return localStorage.getItem('chatpilot_access_token') || null;
+}
+
 export function getDeviceIdentifier(): { id: string; name: string; type: string } {
   let id = localStorage.getItem('chatpilot_device_id');
   if (!id) {
@@ -18,8 +160,9 @@ export function getDeviceIdentifier(): { id: string; name: string; type: string 
     localStorage.setItem('chatpilot_device_id', id);
   }
   const isAndroid = typeof navigator !== 'undefined' && /Android/i.test(navigator.userAgent);
-  const name = isAndroid ? 'Redmi Note 13 Pro 5G' : 'Windows Workstation';
+  const name = isAndroid ? 'Android Companion' : 'Windows Workstation';
   const type = isAndroid ? 'android' : 'windows';
   return { id, name, type };
 }
+
 

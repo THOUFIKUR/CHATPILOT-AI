@@ -14,14 +14,22 @@ import {
   LogOut,
   Monitor
 } from 'lucide-react';
-import { api } from '../lib/api';
-import { supabase, getDeviceIdentifier } from '../lib/supabase';
+import { api, API_BASE } from '../lib/api';
+import {
+  supabase,
+  getDeviceIdentifier,
+  clearUserSessionState,
+  getFreshAccessToken,
+  getUserInitials,
+  type ChatPilotUser,
+} from '../lib/supabase';
 
 interface SettingsViewProps {
+  user?: ChatPilotUser | null;
   onLogout?: () => void;
 }
 
-export const SettingsView: React.FC<SettingsViewProps> = ({ onLogout }) => {
+export const SettingsView: React.FC<SettingsViewProps> = ({ user, onLogout }) => {
   const [activeTab, setActiveTab] = useState<'general' | 'account' | 'companion'>('general');
   const [autoReply, setAutoReply] = useState(false);
   const [replyDelay, setReplyDelay] = useState(2);
@@ -95,14 +103,19 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onLogout }) => {
     setTestingPipeline(true);
     setSafeTestResult(null);
     try {
-      const res = await fetch(`${(await import('../lib/api')).API_BASE}/webhooks/whatsapp`, {
+      const token = await getFreshAccessToken();
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (token) {
+        headers['Authorization'] = `Bearer ${token}`;
+      }
+      const res = await fetch(`${API_BASE}/webhooks/whatsapp`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers,
         body: JSON.stringify({
-          sender: 'Parveen',
-          title: 'Parveen',
+          sender: 'Diagnostic Contact',
+          title: 'Diagnostic Contact',
           message: 'Safe diagnostic ping',
-          platform: 'android',
+          platform: device.type,
           source: 'android_diagnostics_safe_test',
           has_native_reply_action: true,
           test_mode: true
@@ -126,7 +139,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onLogout }) => {
   const [pwLoading, setPwLoading] = useState(false);
 
   const device = getDeviceIdentifier();
-  const storedUser = JSON.parse(localStorage.getItem('chatpilot_user') || '{"name": "Thoufikur Rahman", "email": "thoufikur@chatpilot.local"}');
+  const displayName = user?.name || user?.email?.split('@')[0] || 'Account';
+  const displayEmail = user?.email || '';
+  const userInitials = getUserInitials(user);
 
   useEffect(() => {
     loadSettings();
@@ -199,7 +214,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onLogout }) => {
     setPwLoading(true);
     try {
       await api.changePassword({
-        email: storedUser.email,
+        email: displayEmail,
         current_password: currentPassword,
         new_password: newPassword
       });
@@ -215,22 +230,18 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onLogout }) => {
   };
 
   const handleSignOut = async () => {
+    if (onLogout) {
+      await onLogout();
+      return;
+    }
     try {
-      await api.logout({ device_identifier: device.id, user_id: storedUser.id });
+      await api.logout({ device_identifier: device.id });
     } catch {}
     try {
       await supabase.auth.signOut();
     } catch {}
-    localStorage.removeItem('chatpilot_access_token');
-    localStorage.removeItem('chatpilot_user');
-    sessionStorage.clear();
-    Object.keys(localStorage).forEach(key => {
-      if (key.startsWith('sb-') || key.startsWith('chatpilot_')) {
-        localStorage.removeItem(key);
-      }
-    });
-    if (onLogout) onLogout();
-    else window.location.reload();
+    clearUserSessionState();
+    window.location.reload();
   };
 
   const handleEmergencyStop = async () => {
@@ -463,11 +474,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onLogout }) => {
               <div className="bg-white border border-[#c6c6cb]/60 rounded-2xl p-5 shadow-2xs space-y-3">
                 <div className="flex items-center gap-3 pb-3 border-b border-[#c6c6cb]/40">
                   <div className="w-10 h-10 rounded-2xl bg-[#1b1c1a] text-white flex items-center justify-center font-serif text-base font-bold shadow-2xs">
-                    TR
+                    {userInitials}
                   </div>
                   <div>
-                    <h2 className="font-serif font-bold text-base text-[#1b1c1a]">{storedUser.name || 'Thoufikur Rahman'}</h2>
-                    <span className="font-mono text-xs text-[#76777c]">{storedUser.email}</span>
+                    <h2 className="font-serif font-bold text-base text-[#1b1c1a]">{displayName}</h2>
+                    <span className="font-mono text-xs text-[#76777c]">{displayEmail}</span>
                   </div>
                 </div>
 
@@ -586,6 +597,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onLogout }) => {
                     <span className="text-[#76777c]">APP NOTIFICATIONS:</span>
                     <span className={`font-bold ${androidDiag?.post_notifications_enabled ? 'text-emerald-700' : 'text-rose-700'}`}>
                       {androidDiag ? (androidDiag.post_notifications_enabled ? 'ON' : 'OFF') : 'N/A (Web)'}
+                    </span>
+                  </div>
+                  <div className="flex justify-between py-1 border-b border-[#c6c6cb]/20">
+                    <span className="text-[#76777c]">COMPANION PAIRING:</span>
+                    <span className={`font-bold ${androidDiag?.has_companion_credentials ? 'text-emerald-700' : 'text-amber-700'}`}>
+                      {androidDiag ? (androidDiag.has_companion_credentials ? 'PAIRED' : 'UNPAIRED') : 'N/A (Web)'}
                     </span>
                   </div>
                   <div className="flex justify-between py-1 border-b border-[#c6c6cb]/20">

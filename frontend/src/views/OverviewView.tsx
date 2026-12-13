@@ -26,6 +26,7 @@ export const OverviewView: React.FC<OverviewViewProps> = ({ onNavigate }) => {
   const [pendingReplies, setPendingReplies] = useState<any[]>([]);
   const [activities, setActivities] = useState<any[]>([]);
   const [providers, setProviders] = useState<any[]>([]);
+  const [activeDevice, setActiveDevice] = useState<any>(null);
   const [isAutoReplyOn, setIsAutoReplyOn] = useState<boolean>(() => {
     try {
       return localStorage.getItem('chatpilot_global_auto_reply') === 'true';
@@ -82,17 +83,19 @@ export const OverviewView: React.FC<OverviewViewProps> = ({ onNavigate }) => {
 
   const loadData = async (retryCount = 1) => {
     try {
-      const [c, r, a, p] = await Promise.all([
+      const [c, r, a, p, dev] = await Promise.all([
         api.getContacts().catch(() => []),
         api.getReplies('pending').catch(() => []),
         api.getActivity().catch(() => []),
-        api.getProviders().catch(() => [])
+        api.getProviders().catch(() => []),
+        api.getActiveDevice().catch(() => null)
       ]);
       const loadedContacts = Array.isArray(c) ? c : [];
       setContacts(loadedContacts);
       setPendingReplies(Array.isArray(r) ? r : []);
       setActivities(Array.isArray(a) ? a : []);
       setProviders(Array.isArray(p) ? p : []);
+      setActiveDevice(dev);
 
       if (loadedContacts.length === 0 && retryCount > 0) {
         setTimeout(() => loadData(retryCount - 1), 2000);
@@ -220,7 +223,7 @@ export const OverviewView: React.FC<OverviewViewProps> = ({ onNavigate }) => {
                 {String(activeCount).padStart(2, '0')}
               </span>
               <span className="font-mono text-[10px] font-bold text-[#76777c]">
-                Active / {totalContacts > 0 ? totalContacts : 1} Total
+                Active / {totalContacts} Total
               </span>
             </div>
           </div>
@@ -297,12 +300,16 @@ export const OverviewView: React.FC<OverviewViewProps> = ({ onNavigate }) => {
           <div>
             <p className="font-mono text-[11px] font-bold uppercase tracking-wider text-[#46464b]">Active Companion</p>
             <div className="flex items-baseline gap-2 mt-1">
-              <span className="font-serif text-lg font-bold text-[#1b1c1a]">Redmi Note 13P</span>
+              <span className="font-serif text-lg font-bold text-[#1b1c1a] truncate">
+                {activeDevice?.device_name || 'No Device Paired'}
+              </span>
             </div>
           </div>
           <div className="mt-3 pt-2 border-t border-[#c6c6cb]/30 flex items-center justify-between font-mono text-[10px] font-bold">
             <span className="text-[#46464b]">Cloud Production Bridge</span>
-            <span className="px-2 py-0.5 rounded-full bg-[#efeeeb] text-[#1b1c1a]">ANDROID 15</span>
+            <span className="px-2 py-0.5 rounded-full bg-[#efeeeb] text-[#1b1c1a] uppercase">
+              {activeDevice?.device_type || 'COMPANION'}
+            </span>
           </div>
         </div>
       </section>

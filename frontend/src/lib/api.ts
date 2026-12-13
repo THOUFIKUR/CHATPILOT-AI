@@ -1,4 +1,4 @@
-import { supabase } from './supabase';
+import { getFreshAccessToken } from './supabase';
 
 const isNativeAndroid = typeof window !== 'undefined' && (
   Boolean((window as any).AndroidApp) ||
@@ -18,21 +18,24 @@ export const API_BASE = normalizedApiBase.endsWith('/api') ? normalizedApiBase :
 
 export async function fetchApi<T = any>(endpoint: string, options: RequestInit = {}): Promise<T> {
   const url = `${API_BASE}${endpoint.startsWith('/') ? '' : '/'}${endpoint}`;
-  
-  // Attach token if present
-  let authHeader: Record<string, string> = {};
-  const token = localStorage.getItem('chatpilot_access_token');
+  const isFormData = typeof FormData !== 'undefined' && options.body instanceof FormData;
+
+  // Attach fresh verified token if present
+  const authHeader: Record<string, string> = {};
+  const token = await getFreshAccessToken();
   if (token) {
     authHeader['Authorization'] = `Bearer ${token}`;
   }
 
+  const headers: Record<string, string> = {
+    ...(isFormData ? {} : { 'Content-Type': 'application/json' }),
+    ...authHeader,
+    ...(options.headers as Record<string, string> | undefined),
+  };
+
   const response = await fetch(url, {
     ...options,
-    headers: {
-      'Content-Type': 'application/json',
-      ...authHeader,
-      ...options.headers,
-    },
+    headers,
   });
 
   if (!response.ok) {
@@ -56,40 +59,61 @@ export async function fetchApi<T = any>(endpoint: string, options: RequestInit =
 
 export const api = {
   // Auth & Single-Device Sessions
-  login: (data: any) => fetchApi('/auth/login', { method: 'POST', body: JSON.stringify(data) }),
-  confirmSwitchDevice: (data: any) => fetchApi('/auth/confirm-switch', { method: 'POST', body: JSON.stringify(data) }),
-  forceLogin: (data: any) => fetchApi('/auth/confirm-switch', { method: 'POST', body: JSON.stringify(data) }),
-  validateSession: (data: any) => fetchApi('/auth/validate-session', { method: 'POST', body: JSON.stringify(data) }),
-  register: (data: any) => fetchApi('/auth/register', { method: 'POST', body: JSON.stringify(data) }),
+  login: (data: {
+    email: string;
+    password: string;
+    device_name: string;
+    device_type: string;
+    device_identifier: string;
+  }) => fetchApi('/auth/login', { method: 'POST', body: JSON.stringify(data) }),
+  confirmSwitchDevice: (data: {
+    email: string;
+    password: string;
+    device_name: string;
+    device_type: string;
+    device_identifier: string;
+  }) => fetchApi('/auth/confirm-switch', { method: 'POST', body: JSON.stringify(data) }),
+  forceLogin: (data: {
+    email: string;
+    password: string;
+    device_name: string;
+    device_type: string;
+    device_identifier: string;
+  }) => fetchApi('/auth/confirm-switch', { method: 'POST', body: JSON.stringify(data) }),
+  pairDevice: (data: {
+    device_identifier: string;
+    device_name: string;
+    device_type: string;
+    force?: boolean;
+    force_switch?: boolean;
+  }) => fetchApi('/auth/pair-device', { method: 'POST', body: JSON.stringify(data) }),
+  validateSession: (data: { device_identifier: string }) =>
+    fetchApi('/auth/validate-session', { method: 'POST', body: JSON.stringify({ device_identifier: data.device_identifier }) }),
+  register: (data: {
+    email: string;
+    password: string;
+    full_name: string;
+    phone?: string;
+    device_name?: string;
+    device_type?: string;
+    device_identifier?: string;
+  }) => fetchApi('/auth/register', { method: 'POST', body: JSON.stringify(data) }),
   forgotPassword: (data: any) => fetchApi('/auth/forgot-password', { method: 'POST', body: JSON.stringify(typeof data === 'string' ? { email: data } : data) }),
   verifyRecoveryOtp: (data: any) => fetchApi('/auth/verify-recovery-otp', { method: 'POST', body: JSON.stringify(data) }),
   verifyOtp: (email: string, token: string) => fetchApi('/auth/verify-recovery-otp', { method: 'POST', body: JSON.stringify({ email, token }) }),
   resetPassword: (data: any) => fetchApi('/auth/reset-password', { method: 'POST', body: JSON.stringify(data) }),
   changePassword: (data: any) => fetchApi('/auth/change-password', { method: 'POST', body: JSON.stringify(data) }),
-  logout: (data: any) => fetchApi('/auth/logout', { method: 'POST', body: JSON.stringify(data) }),
+  logout: (data: { device_identifier: string }) =>
+    fetchApi('/auth/logout', { method: 'POST', body: JSON.stringify({ device_identifier: data.device_identifier }) }),
   getActiveDevice: () => fetchApi('/auth/active-device'),
 
   // Health
   getHealth: () => fetchApi('/health'),
 
-  // Contacts
+  // Contacts (purely via authenticated backend endpoint for strict ownership + RLS)
   getContacts: async () => {
-    try {
-      const res = await fetchApi('/contacts');
-      if (Array.isArray(res) && res.length > 0) {
-        return res;
-      }
-    } catch (e) {
-      console.warn('[API] /contacts backend call note:', e);
-    }
-    // Direct Supabase fallback
-    try {
-      const { data } = await supabase.from('contacts').select('*').order('created_at', { ascending: false });
-      if (Array.isArray(data) && data.length > 0) {
-        return data;
-      }
-    } catch {}
-    return [];
+    const res = await fetchApi('/contacts');
+    return Array.isArray(res) ? res : [];
   },
   createContact: (data: any) => fetchApi('/contacts', { method: 'POST', body: JSON.stringify(data) }),
   updateContact: (id: string, data: any) => fetchApi(`/contacts/${id}`, { method: 'PUT', body: JSON.stringify(data) }),
@@ -133,15 +157,11 @@ export const api = {
   getAiUsage: () => fetchApi('/ai/usage'),
 
   // WhatsApp Importer
-  previewImport: (formData: FormData) => {
-    return fetch(`${API_BASE}/import/preview`, {
+  previewImport: (formData: FormData) =>
+    fetchApi('/import/preview', {
       method: 'POST',
       body: formData,
-    }).then(res => {
-      if (!res.ok) throw new Error("Import preview failed");
-      return res.json();
-    });
-  },
+    }),
   executeImport: (data: any) => fetchApi('/import/execute', { method: 'POST', body: JSON.stringify(data) }),
 
   // Simulator & Webhooks

@@ -1,5 +1,5 @@
-import React, { useState } from 'react';
-import { X, UploadCloud, CheckCircle2, AlertCircle, FileText, ArrowRight, RefreshCw } from 'lucide-react';
+import React, { useState, useEffect } from 'react';
+import { X, UploadCloud, CheckCircle2, AlertCircle, FileText, RefreshCw } from 'lucide-react';
 import { api } from '../lib/api';
 
 interface ImporterModalProps {
@@ -9,23 +9,35 @@ interface ImporterModalProps {
 }
 
 export const ImporterModal: React.FC<ImporterModalProps> = ({ isOpen, onClose, onSuccess }) => {
-  const [file, setFile] = useState<File | null>(null);
   const [preview, setPreview] = useState<any>(null);
   const [loading, setLoading] = useState(false);
   const [importing, setImporting] = useState(false);
   const [userSender, setUserSender] = useState('');
   const [contactName, setContactName] = useState('');
   const [result, setResult] = useState<any>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!isOpen) {
+      setPreview(null);
+      setResult(null);
+      setUserSender('');
+      setContactName('');
+      setError(null);
+      setLoading(false);
+      setImporting(false);
+    }
+  }, [isOpen]);
 
   if (!isOpen) return null;
 
   const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const selected = e.target.files?.[0];
     if (!selected) return;
-    setFile(selected);
     setLoading(true);
     setPreview(null);
     setResult(null);
+    setError(null);
 
     const formData = new FormData();
     formData.append('file', selected);
@@ -39,7 +51,7 @@ export const ImporterModal: React.FC<ImporterModalProps> = ({ isOpen, onClose, o
         setContactName(senders[1] || senders[0]);
       }
     } catch (err: any) {
-      alert(`Error reading file: ${err.message}`);
+      setError(err?.message || 'Error reading file');
     } finally {
       setLoading(false);
     }
@@ -48,6 +60,7 @@ export const ImporterModal: React.FC<ImporterModalProps> = ({ isOpen, onClose, o
   const handleExecuteImport = async () => {
     if (!preview || !userSender || !contactName) return;
     setImporting(true);
+    setError(null);
     try {
       const res = await api.executeImport({
         messages: preview.parsed_messages,
@@ -57,7 +70,7 @@ export const ImporterModal: React.FC<ImporterModalProps> = ({ isOpen, onClose, o
       setResult(res);
       onSuccess();
     } catch (err: any) {
-      alert(`Import failed: ${err.message}`);
+      setError(err?.message || 'Import failed');
     } finally {
       setImporting(false);
     }
@@ -75,6 +88,13 @@ export const ImporterModal: React.FC<ImporterModalProps> = ({ isOpen, onClose, o
             <X className="w-4 h-4" />
           </button>
         </div>
+
+        {error && (
+          <div className="p-3 bg-rose-50 border border-rose-200 rounded-lg text-xs text-rose-800 flex items-center gap-2">
+            <AlertCircle className="w-4 h-4 text-rose-600 shrink-0" />
+            <span>{error}</span>
+          </div>
+        )}
 
         {!preview && !result && (
           <div className="border-2 border-dashed border-[#CBD5E1] rounded-xl p-8 text-center space-y-3 bg-[#F8FAFC]">
