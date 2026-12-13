@@ -30,6 +30,7 @@ import {
 } from '../lib/supabase';
 import { MobileWelcomeView } from './MobileWelcomeView';
 import { getAuthWebUrl, isNativeApp, openAuthInSystemBrowser } from '../lib/authBrowser';
+import { DownloadAppButton, DownloadAppModal } from '../components/DownloadAppModal';
 
 interface AuthViewProps {
   onAuthenticated: (user: ChatPilotUser, options?: { alreadyPaired?: boolean }) => void;
@@ -104,6 +105,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
   const [isWaitingForCallback, setIsWaitingForCallback] = useState(false);
   const [isCompletingSignIn, setIsCompletingSignIn] = useState(false);
   const [redirectingToApp, setRedirectingToApp] = useState<string | null>(null);
+  const [isDownloadOpen, setIsDownloadOpen] = useState(false);
   const hasAttemptedAppRedirectRef = useRef(false);
 
   const triggerAppRedirect = (target: string) => {
@@ -808,24 +810,27 @@ export const AuthView: React.FC<AuthViewProps> = ({
         {/* ==================== LEFT HERO PANEL ==================== */}
         <div className="lg:col-span-6 p-8 md:p-12 flex flex-col justify-between relative border-b lg:border-b-0 lg:border-r border-[#ede5dc]/60">
           {/* Brand Header */}
-          <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-2xl bg-[#1b1c1a] text-[#f8a88b] flex items-center justify-center shadow-md shadow-[#1b1c1a]/10">
-              <svg className="w-6 h-6" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                <rect width="18" height="14" x="3" y="6" rx="3" />
-                <path d="M12 2v4" />
-                <circle cx="8.5" cy="12.5" r="1.5" fill="currentColor" />
-                <circle cx="15.5" cy="12.5" r="1.5" fill="currentColor" />
-                <path d="M9 16h6" />
-              </svg>
+          <div className="flex items-center justify-between gap-3">
+            <div className="flex items-center gap-3">
+              <div className="w-10 h-10 rounded-2xl bg-[#1b1c1a] text-[#f8a88b] flex items-center justify-center shadow-md shadow-[#1b1c1a]/10">
+                <svg className="w-6 h-6" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                  <rect width="18" height="14" x="3" y="6" rx="3" />
+                  <path d="M12 2v4" />
+                  <circle cx="8.5" cy="12.5" r="1.5" fill="currentColor" />
+                  <circle cx="15.5" cy="12.5" r="1.5" fill="currentColor" />
+                  <path d="M9 16h6" />
+                </svg>
+              </div>
+              <div>
+                <h1 className="font-serif text-xl font-bold tracking-tight text-[#1b1c1a] leading-tight">
+                  ChatPilot AI
+                </h1>
+                <p className="text-[11px] text-[#76777c] font-sans">
+                  Personal AI Companion
+                </p>
+              </div>
             </div>
-            <div>
-              <h1 className="font-serif text-xl font-bold tracking-tight text-[#1b1c1a] leading-tight">
-                ChatPilot AI
-              </h1>
-              <p className="text-[11px] text-[#76777c] font-sans">
-                Personal AI Companion
-              </p>
-            </div>
+            <DownloadAppButton onClick={() => setIsDownloadOpen(true)} label="Get App" />
           </div>
 
           {/* Center 3D Cute Robot Character with Floating Icons */}
@@ -1589,6 +1594,8 @@ export const AuthView: React.FC<AuthViewProps> = ({
           </div>
         </div>
       )}
+
+      <DownloadAppModal isOpen={isDownloadOpen} onClose={() => setIsDownloadOpen(false)} />
 
     </div>
   );
