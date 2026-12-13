@@ -3,6 +3,7 @@ from pydantic import BaseModel
 from typing import Optional, List
 from supabase import Client
 from auth_dependencies import AuthenticatedUser, get_current_user, get_user_supabase
+from services.quota_service import check_group_creation_quota
 import logging
 
 logger = logging.getLogger(__name__)
@@ -86,6 +87,9 @@ async def create_group(
             .execute()
         )
         return upd.data[0]
+
+    # Enforce Free-tier group limit ONLY on new group creation (grandfather existing >1)
+    check_group_creation_quota(current_user.id, db=db)
 
     res = db.table("chatpilot_groups").insert(data).execute()
     if not res.data:

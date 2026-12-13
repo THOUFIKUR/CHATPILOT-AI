@@ -4,6 +4,7 @@ from typing import Optional, List, Dict, Any, Set
 from supabase import Client
 from auth_dependencies import AuthenticatedUser, get_current_user, get_user_supabase
 from database import log_activity
+from services.quota_service import check_reply_quota, charge_reply_quota
 from datetime import datetime, timezone
 import logging
 
@@ -318,6 +319,9 @@ Language: {style_info.get('detected_languages', ['Auto'])[0]}
 Tone: {style_info.get('tone', 'Casual & friendly')}
 Strict WhatsApp chat style: brief, natural, 1-2 sentences."""
 
+    idempotency_key = f"msg:{s_id}"
+    check_reply_quota(current_user.id, idempotency_key=idempotency_key, db=db)
+
     ai_res = await ai_manager.generate_response(
         messages=[{"role": "user", "content": incoming_text}],
         system_prompt=prompt,
@@ -329,6 +333,8 @@ Strict WhatsApp chat style: brief, natural, 1-2 sentences."""
     new_text = ai_res.get("content", "").strip()
     if not new_text:
         raise HTTPException(status_code=500, detail="AI generation returned empty response")
+
+    charge_reply_quota(current_user.id, idempotency_key=idempotency_key, db=db)
 
     now_iso = datetime.now(timezone.utc).isoformat()
     upd = (

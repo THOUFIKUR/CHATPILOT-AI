@@ -8,6 +8,7 @@ from fastapi import APIRouter, Depends, Request, HTTPException
 from auth_dependencies import AuthenticatedUser, get_companion_device_owner
 from database import get_supabase, log_activity
 from services.reply_service import reply_engine
+from services.quota_service import check_reply_quota, charge_reply_quota
 from utils.phone_utils import normalize_phone_e164, phones_match
 
 logger = logging.getLogger(__name__)
@@ -123,6 +124,29 @@ def find_contact_in_db(sender: str, title: str = "", sender_phone: str = "", own
     except Exception as e:
         logger.warning(f"Error querying contacts: {e}")
         return None, "contact_lookup_error"
+
+async def _generate_reply_with_quota(
+    *,
+    owner_id: str,
+    sender_name: str,
+    message_body: str,
+    owner_name: str,
+    idempotency_key: str,
+    contact_id: Optional[str] = None,
+):
+    """Enforce daily reply quota before AI generation and charge idempotently only on success."""
+    check_reply_quota(owner_id, idempotency_key=idempotency_key)
+    draft_res = await reply_engine.process_incoming_message(
+        contact_id=contact_id,
+        sender_name=sender_name,
+        message_body=message_body,
+        owner_id=owner_id,
+        owner_name=owner_name,
+    )
+    if isinstance(draft_res, dict) and draft_res.get("success") and draft_res.get("draft_text"):
+        charge_reply_quota(owner_id, idempotency_key=idempotency_key)
+    return draft_res
+
 
 @router.post("/whatsapp")
 async def whatsapp_webhook(
@@ -390,11 +414,12 @@ async def whatsapp_webhook(
                     "correlation_id": correlation_id,
                     "should_reply": False
                 }
-            draft_res = await reply_engine.process_incoming_message(
+            draft_res = await _generate_reply_with_quota(
                 sender_name=sender or "Unknown",
                 message_body=message_text,
                 owner_id=owner_id,
                 owner_name=owner_name,
+                idempotency_key=f"corr:{correlation_id}",
             )
             return {
                 "status": "success",
@@ -416,12 +441,13 @@ async def whatsapp_webhook(
         if not is_selected:
             if is_test_mode:
                 return {"status": "rejected", "pipeline_status": "policy_rejected", "reason": "contact_not_selected", "correlation_id": correlation_id, "should_reply": False}
-            draft_res = await reply_engine.process_incoming_message(
+            draft_res = await _generate_reply_with_quota(
                 contact_id=contact_id,
                 sender_name=sender,
                 message_body=message_text,
                 owner_id=owner_id,
                 owner_name=owner_name,
+                idempotency_key=f"corr:{correlation_id}",
             )
             return {
                 "status": "success",
@@ -436,12 +462,13 @@ async def whatsapp_webhook(
         if not contact_auto_reply_enabled:
             if is_test_mode:
                 return {"status": "rejected", "pipeline_status": "policy_rejected", "reason": "contact_auto_reply_disabled", "correlation_id": correlation_id, "should_reply": False}
-            draft_res = await reply_engine.process_incoming_message(
+            draft_res = await _generate_reply_with_quota(
                 contact_id=contact_id,
                 sender_name=sender,
                 message_body=message_text,
                 owner_id=owner_id,
                 owner_name=owner_name,
+                idempotency_key=f"corr:{correlation_id}",
             )
             return {
                 "status": "success",
@@ -458,12 +485,13 @@ async def whatsapp_webhook(
             time_since_last = now - _last_contact_reply_time[contact_key]
             if time_since_last < 10.0:
                 logger.info(f"Burst message from {sender} received {time_since_last:.1f}s after previous reply. Suppressing duplicate dispatch.")
-                draft_res = await reply_engine.process_incoming_message(
+                draft_res = await _generate_reply_with_quota(
                     contact_id=contact_id,
                     sender_name=sender,
                     message_body=message_text,
                     owner_id=owner_id,
                     owner_name=owner_name,
+                    idempotency_key=f"corr:{correlation_id}",
                 )
                 return {
                     "status": "ignored",
@@ -489,12 +517,13 @@ async def whatsapp_webhook(
             logger.info("Global Auto-Reply is OFF / PAUSED. Generating draft for manual ratification.")
             if is_test_mode:
                 return {"status": "rejected", "pipeline_status": "policy_rejected", "reason": "global_auto_reply_disabled", "correlation_id": correlation_id, "should_reply": False}
-            draft_res = await reply_engine.process_incoming_message(
+            draft_res = await _generate_reply_with_quota(
                 contact_id=contact_id,
                 sender_name=sender,
                 message_body=message_text,
                 owner_id=owner_id,
                 owner_name=owner_name,
+                idempotency_key=f"corr:{correlation_id}",
             )
             return {
                 "status": "success",
@@ -511,12 +540,13 @@ async def whatsapp_webhook(
             logger.info(f"Contact {sender} configured for manual approval. Generating draft.")
             if is_test_mode:
                 return {"status": "rejected", "pipeline_status": "policy_rejected", "reason": "manual_approval_required", "correlation_id": correlation_id, "should_reply": False}
-            draft_res = await reply_engine.process_incoming_message(
+            draft_res = await _generate_reply_with_quota(
                 contact_id=contact_id,
                 sender_name=sender,
                 message_body=message_text,
                 owner_id=owner_id,
                 owner_name=owner_name,
+                idempotency_key=f"corr:{correlation_id}",
             )
             return {
                 "status": "success",
@@ -529,12 +559,13 @@ async def whatsapp_webhook(
 
         # Check 11b: Android requires a usable RemoteInput action for automatic direct reply
         if platform == "android" and not has_reply_action and not is_test_mode:
-            draft_res = await reply_engine.process_incoming_message(
+            draft_res = await _generate_reply_with_quota(
                 contact_id=contact_id,
                 sender_name=sender,
                 message_body=message_text,
                 owner_id=owner_id,
                 owner_name=owner_name,
+                idempotency_key=f"corr:{correlation_id}",
             )
             return {
                 "status": "success",
@@ -557,12 +588,13 @@ async def whatsapp_webhook(
 
         # Unified Context-Aware Generation via Reply Engine for all authorized contacts
         # Check 13: Safety check & generation via reply engine
-        draft_res = await reply_engine.process_incoming_message(
+        draft_res = await _generate_reply_with_quota(
             contact_id=contact_id,
             sender_name=sender,
             message_body=message_text,
             owner_id=owner_id,
             owner_name=owner_name,
+            idempotency_key=f"corr:{correlation_id}",
         )
 
         # Check if generation failed
@@ -656,6 +688,8 @@ async def whatsapp_webhook(
             "draft_result": draft_res
         }
 
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error(f"Error in whatsapp_webhook: {e}", exc_info=True)
         raise HTTPException(status_code=500, detail=str(e))
