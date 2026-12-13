@@ -14,6 +14,7 @@ import {
   User
 } from 'lucide-react';
 import { api } from '../lib/api';
+import { trackEvent } from '../lib/analytics';
 
 interface PolicyEvaluation {
   category: string;
@@ -95,6 +96,10 @@ export const ReplyInboxView: React.FC<ReplyInboxViewProps> = ({ onUpdated }) => 
     setActionLoading(true);
     try {
       await api.approveReply(selectedReply.id, textToSend);
+      trackEvent('reply_approved', {
+        open_whatsapp: openWhatsApp,
+        was_edited: textToSend !== (selectedReply.draft_text || '').trim(),
+      });
       // Only open WhatsApp if explicitly requested by user
       if (openWhatsApp) {
         const bridge = (window as any).AndroidApp;
@@ -118,6 +123,7 @@ export const ReplyInboxView: React.FC<ReplyInboxViewProps> = ({ onUpdated }) => 
     setActionLoading(true);
     try {
       await api.rejectReply(selectedReply.id);
+      trackEvent('reply_rejected');
       await loadReplies();
       if (onUpdated) onUpdated();
     } catch (e: any) {
@@ -133,6 +139,10 @@ export const ReplyInboxView: React.FC<ReplyInboxViewProps> = ({ onUpdated }) => 
     setRegenerating(true);
     try {
       const res = await api.regenerateReply(selectedReply.id);
+      trackEvent('reply_regenerated', {
+        provider: res?.draft?.provider_name,
+        model: res?.draft?.model_name,
+      });
       if (res?.draft?.draft_text) {
         setEditedText(res.draft.draft_text);
         setSelectedReply((prev: any) => ({

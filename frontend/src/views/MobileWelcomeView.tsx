@@ -27,6 +27,7 @@ import {
   type ChatPilotUser,
 } from '../lib/supabase';
 import { getAuthWebUrl, isNativeApp } from '../lib/authBrowser';
+import { identifyUser, sanitizeAuthErrorCode, trackEvent } from '../lib/analytics';
 
 type MobileAuthMode =
   | 'welcome'
@@ -132,6 +133,10 @@ export const MobileWelcomeView: React.FC<MobileWelcomeViewProps> = ({
     const handleAuthError = (e: Event) => {
       const detail = (e as CustomEvent)?.detail;
       const rawError = detail?.error || 'Authentication failed. Please try again.';
+      trackEvent('auth_login_failed', {
+        method: 'oauth',
+        error_code: sanitizeAuthErrorCode(rawError),
+      });
       const formatted = formatFriendlyAuthError(rawError);
       setError(formatted.message);
       setNeedsEmailVerification(formatted.isUnverified);
@@ -259,6 +264,8 @@ export const MobileWelcomeView: React.FC<MobileWelcomeViewProps> = ({
           device_identifier: device.id,
         });
         if (forceRes.status === 'success') {
+          if (forceRes.user?.id) identifyUser(forceRes.user.id);
+          trackEvent('auth_login_succeeded', { method: 'email', forced_switch: true });
           await finalizeMobileLogin(
             forceRes.user,
             forceRes.session?.access_token || '',
@@ -271,6 +278,8 @@ export const MobileWelcomeView: React.FC<MobileWelcomeViewProps> = ({
       }
 
       if (res.status === 'success') {
+        if (res.user?.id) identifyUser(res.user.id);
+        trackEvent('auth_login_succeeded', { method: 'email' });
         await finalizeMobileLogin(
           res.user,
           res.session?.access_token || '',
@@ -290,6 +299,8 @@ export const MobileWelcomeView: React.FC<MobileWelcomeViewProps> = ({
         if (supaErr) throw supaErr;
         if (supaData?.user && supaData?.session) {
           const directUser = formatSupabaseUser(supaData.user);
+          if (directUser?.id) identifyUser(directUser.id);
+          trackEvent('auth_login_succeeded', { method: 'email', fallback: 'supabase' });
           await finalizeMobileLogin(
             directUser,
             supaData.session.access_token,
@@ -300,7 +311,12 @@ export const MobileWelcomeView: React.FC<MobileWelcomeViewProps> = ({
           return;
         }
       } catch (directErr: any) {
-        const formatted = formatFriendlyAuthError(directErr?.message || err?.message || 'Sign in failed.');
+        const rawErrMsg = directErr?.message || err?.message || 'Sign in failed.';
+        trackEvent('auth_login_failed', {
+          method: 'email',
+          error_code: sanitizeAuthErrorCode(rawErrMsg),
+        });
+        const formatted = formatFriendlyAuthError(rawErrMsg);
         setError(formatted.message);
         setNeedsEmailVerification(formatted.isUnverified);
       }
@@ -360,6 +376,8 @@ export const MobileWelcomeView: React.FC<MobileWelcomeViewProps> = ({
           } catch (loginErr: any) {
             const formatted = formatFriendlyAuthError(loginErr?.message || '');
             if (formatted.isUnverified) {
+              if (resolvedUser?.id) identifyUser(resolvedUser.id);
+              trackEvent('auth_signup_succeeded', { method: 'email', email_verified: false });
               setPassword('');
               setConfirmPassword('');
               setResendCooldown(60);
@@ -370,11 +388,15 @@ export const MobileWelcomeView: React.FC<MobileWelcomeViewProps> = ({
         }
 
         if (accessToken) {
+          if (resolvedUser?.id) identifyUser(resolvedUser.id);
+          trackEvent('auth_signup_succeeded', { method: 'email', email_verified: true });
           await finalizeMobileLogin(resolvedUser, accessToken, refreshToken, companionToken, true);
           return;
         }
 
         // Account created but awaiting email verification
+        if (resolvedUser?.id) identifyUser(resolvedUser.id);
+        trackEvent('auth_signup_succeeded', { method: 'email', email_verified: false });
         setPassword('');
         setConfirmPassword('');
         setResendCooldown(60);
@@ -403,6 +425,8 @@ export const MobileWelcomeView: React.FC<MobileWelcomeViewProps> = ({
 
         if (supaData?.session && supaData?.user) {
           const directUser = formatSupabaseUser(supaData.user);
+          if (directUser?.id) identifyUser(directUser.id);
+          trackEvent('auth_signup_succeeded', { method: 'email', email_verified: true, fallback: 'supabase' });
           await finalizeMobileLogin(
             directUser,
             supaData.session.access_token,
@@ -413,6 +437,8 @@ export const MobileWelcomeView: React.FC<MobileWelcomeViewProps> = ({
           return;
         }
 
+        if (supaData?.user?.id) identifyUser(supaData.user.id);
+        trackEvent('auth_signup_succeeded', { method: 'email', email_verified: false, fallback: 'supabase' });
         setPassword('');
         setConfirmPassword('');
         setResendCooldown(60);

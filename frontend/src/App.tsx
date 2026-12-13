@@ -30,6 +30,12 @@ import {
   type ChatPilotUser,
 } from './lib/supabase';
 import { initDeepLinkListener, isNativeApp } from './lib/authBrowser';
+import {
+  identifyUser,
+  resetAnalytics,
+  trackEvent,
+  trackPageView,
+} from './lib/analytics';
 import { Menu, AlertTriangle, LogOut } from 'lucide-react';
 
 export function App() {
@@ -64,6 +70,8 @@ export function App() {
   const lastUserIdRef = useRef<string | null>(null);
   const pairedUserIdRef = useRef<string | null>(null);
   const pairingInFlightRef = useRef<string | null>(null);
+  const lastTrackedViewRef = useRef<string | null>(null);
+  const lastOAuthLoginUserRef = useRef<string | null>(null);
 
   const resetForUserSwitch = useCallback((nextUserId: string) => {
     if (lastUserIdRef.current && lastUserIdRef.current !== nextUserId) {
@@ -81,6 +89,8 @@ export function App() {
     pairedUserIdRef.current = null;
     lastUserIdRef.current = null;
     pairingInFlightRef.current = null;
+    lastOAuthLoginUserRef.current = null;
+    resetAnalytics();
     clearUserSessionState();
     setUser(null);
     setOauthConflict(null);
@@ -173,7 +183,14 @@ export function App() {
     // 0. Listen for native deep link auth callback (chatpilot://auth)
     const cleanupDeepLink = initDeepLinkListener(async (authedUser) => {
       console.log('[App] Session established via external browser deep link:', authedUser?.email);
-      await pairDeviceForSession(formatSupabaseUser(authedUser));
+      const formatted = formatSupabaseUser(authedUser);
+      if (formatted?.id && lastOAuthLoginUserRef.current !== formatted.id) {
+        lastOAuthLoginUserRef.current = formatted.id;
+        trackEvent('auth_login_succeeded', {
+          method: authedUser?.app_metadata?.provider || 'oauth',
+        });
+      }
+      await pairDeviceForSession(formatted);
     });
 
     // 1. Restore & verify session authoritatively via Supabase Auth (never trust localStorage alone)
@@ -215,6 +232,11 @@ export function App() {
           localStorage.setItem('chatpilot_user', JSON.stringify(u));
           setUser((prev) => (prev && prev.id === u.id ? u : prev));
         } else if (event === 'SIGNED_IN') {
+          const provider = session.user.app_metadata?.provider;
+          if (provider && provider !== 'email' && lastOAuthLoginUserRef.current !== u.id) {
+            lastOAuthLoginUserRef.current = u.id;
+            trackEvent('auth_login_succeeded', { method: provider });
+          }
           await pairDeviceForSession(u, { skipIfAlreadyPaired: true });
         }
       }
@@ -265,9 +287,31 @@ export function App() {
 
   useEffect(() => {
     if (user) {
+      identifyUser(user.id);
       checkPending();
     }
   }, [user]);
+
+  useEffect(() => {
+    if (showSplash || !authReady || isNativeRelay) {
+      return;
+    }
+
+    if (!user) {
+      if (lastTrackedViewRef.current !== 'auth') {
+        lastTrackedViewRef.current = 'auth';
+        trackPageView('auth');
+      }
+      return;
+    }
+
+    const viewKey = `tab:${user.id}:${currentTab}`;
+    if (lastTrackedViewRef.current !== viewKey) {
+      lastTrackedViewRef.current = viewKey;
+      trackPageView(currentTab);
+      trackEvent('workspace_tab_viewed', { tab_id: currentTab });
+    }
+  }, [authReady, showSplash, isNativeRelay, user, currentTab]);
 
   useEffect(() => {
     const handleLimitReached = (e: any) => {
@@ -351,6 +395,7 @@ export function App() {
   };
 
   const handleLogout = async () => {
+    trackEvent('auth_logout');
     try {
       const dev = getDeviceIdentifier();
       await api.logout({ device_identifier: dev.id });
