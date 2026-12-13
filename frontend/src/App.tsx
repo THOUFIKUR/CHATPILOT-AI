@@ -25,25 +25,14 @@ import {
   formatSupabaseUser,
   getUserInitials,
   setAndroidCompanionCredentials,
-  getPendingReturnTo,
-  isRelaySessionActive,
   type ChatPilotUser,
 } from './lib/supabase';
 import { initDeepLinkListener, isNativeApp } from './lib/authBrowser';
-import { identifyUser, resetAnalytics, track } from './lib/analytics';
 import { Menu, AlertTriangle, LogOut } from 'lucide-react';
+import { identifyUser, resetAnalytics, track } from './lib/analytics';
 
 export function App() {
-  const isNativeRelay =
-    typeof window !== 'undefined' &&
-    !isNativeApp() &&
-    (() => {
-      const params = new URLSearchParams(window.location.search);
-      const returnTo = params.get('return_to') || sessionStorage.getItem('chatpilot_return_to');
-      return Boolean(returnTo && returnTo.startsWith('chatpilot://'));
-    })();
-
-  const [showSplash, setShowSplash] = useState(() => !isNativeRelay);
+  const [showSplash, setShowSplash] = useState(true);
   const [authReady, setAuthReady] = useState(false);
   const [user, setUser] = useState<ChatPilotUser | null>(null);
   const [revocationMessage, setRevocationMessage] = useState<string | null>(null);
@@ -61,29 +50,11 @@ export function App() {
   const [isUpgradeModalOpen, setIsUpgradeModalOpen] = useState(false);
   const [isTutorialOpen, setIsTutorialOpen] = useState(false);
   const checkedTutorialForUserRef = useRef<string | null>(null);
+  const analyticsIdentifiedUserRef = useRef<string | null>(null);
 
   const lastUserIdRef = useRef<string | null>(null);
   const pairedUserIdRef = useRef<string | null>(null);
   const pairingInFlightRef = useRef<string | null>(null);
-  const analyticsIdentifiedUserRef = useRef<string | null>(null);
-
-  useEffect(() => {
-    if (!authReady) return;
-    if (user?.id) {
-      identifyUser(user.id);
-      if (analyticsIdentifiedUserRef.current !== user.id) {
-        track('chatpilot_user_signed_in');
-        analyticsIdentifiedUserRef.current = user.id;
-      }
-    } else if (analyticsIdentifiedUserRef.current) {
-      resetAnalytics();
-      analyticsIdentifiedUserRef.current = null;
-    }
-  }, [authReady, user?.id]);
-
-  useEffect(() => {
-    if (authReady && user?.id) track('chatpilot_workspace_tab_viewed', { tab: currentTab });
-  }, [authReady, user?.id, currentTab]);
 
   const resetForUserSwitch = useCallback((nextUserId: string) => {
     if (lastUserIdRef.current && lastUserIdRef.current !== nextUserId) {
@@ -183,11 +154,31 @@ export function App() {
     }
   }, [clearAuthAndReset, resetForUserSwitch]);
 
+  useEffect(() => {
+    if (!authReady) return;
+    if (user?.id) {
+      identifyUser(user.id);
+      if (analyticsIdentifiedUserRef.current !== user.id) {
+        track('chatpilot_user_signed_in');
+        analyticsIdentifiedUserRef.current = user.id;
+      }
+    } else if (analyticsIdentifiedUserRef.current) {
+      resetAnalytics();
+      analyticsIdentifiedUserRef.current = null;
+    }
+  }, [authReady, user?.id]);
+
+  useEffect(() => {
+    if (authReady && user?.id) track('chatpilot_workspace_tab_viewed', { tab: currentTab });
+  }, [authReady, user?.id, currentTab]);
+
   // Handle verified Supabase session restoration, deep links, auth state changes, and revocation
   useEffect(() => {
     const isBouncingToNative = () => {
       if (isNativeApp()) return false;
-      return isRelaySessionActive() || Boolean(getPendingReturnTo());
+      const params = new URLSearchParams(window.location.search);
+      const returnTo = params.get('return_to') || sessionStorage.getItem('chatpilot_return_to');
+      return Boolean(returnTo && returnTo.startsWith('chatpilot://'));
     };
 
     // 0. Listen for native deep link auth callback (chatpilot://auth)
@@ -388,8 +379,8 @@ export function App() {
     clearAuthAndReset();
   };
 
-  // 1. Splash Screen (skip completely when relaying OAuth back to native app)
-  if ((showSplash || !authReady) && !isNativeRelay) {
+  // 1. Splash Screen
+  if (showSplash || !authReady) {
     return <SplashScreen onComplete={() => setShowSplash(false)} />;
   }
 
