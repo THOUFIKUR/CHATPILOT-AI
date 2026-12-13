@@ -16,6 +16,7 @@ import {
   RefreshCw
 } from 'lucide-react';
 import { api } from '../lib/api';
+import { DownloadAppButton, DownloadAppModal } from '../components/DownloadAppModal';
 
 interface OverviewViewProps {
   onNavigate?: (tab: string) => void;
@@ -40,6 +41,7 @@ export const OverviewView: React.FC<OverviewViewProps> = ({ onNavigate }) => {
   const [pullDistance, setPullDistance] = useState(0);
   const [touchStartY, setTouchStartY] = useState<number | null>(null);
   const [toggling, setToggling] = useState(false);
+  const [isDownloadModalOpen, setIsDownloadModalOpen] = useState(false);
 
   const refreshAll = async (silent = false) => {
     if (!silent) setRefreshing(true);
@@ -155,16 +157,19 @@ export const OverviewView: React.FC<OverviewViewProps> = ({ onNavigate }) => {
               <h1 className="font-serif text-2xl md:text-3xl font-bold tracking-tight text-[#1b1c1a]">
                 System Overview
               </h1>
-              <button
-                type="button"
-                onClick={() => refreshAll(false)}
-                disabled={refreshing}
-                className="px-3 py-1.5 rounded-full bg-[#f5f3f0] hover:bg-[#efeeeb] border border-[#c6c6cb] font-mono text-[10px] font-bold flex items-center gap-1.5 text-[#1b1c1a] active:scale-95 transition shrink-0"
-                title="Refresh live chats, replies, and status"
-              >
-                <RefreshCw className={`w-3 h-3 ${refreshing ? 'animate-spin text-[#ac3400]' : ''}`} />
-                <span>{refreshing ? 'Syncing...' : 'Refresh'}</span>
-              </button>
+              <div className="flex items-center gap-2 shrink-0">
+                <DownloadAppButton onClick={() => setIsDownloadModalOpen(true)} />
+                <button
+                  type="button"
+                  onClick={() => refreshAll(false)}
+                  disabled={refreshing}
+                  className="px-3 py-1.5 rounded-full bg-[#f5f3f0] hover:bg-[#efeeeb] border border-[#c6c6cb] font-mono text-[10px] font-bold flex items-center gap-1.5 text-[#1b1c1a] active:scale-95 transition shrink-0"
+                  title="Refresh live chats, replies, and status"
+                >
+                  <RefreshCw className={`w-3 h-3 ${refreshing ? 'animate-spin text-[#ac3400]' : ''}`} />
+                  <span>{refreshing ? 'Syncing...' : 'Refresh'}</span>
+                </button>
+              </div>
             </div>
             <p className="font-sans text-xs md:text-sm text-[#76777c]">
               Real-time monitoring, auto-reply policy controls, and multi-model dispatch status.
@@ -376,6 +381,11 @@ export const OverviewView: React.FC<OverviewViewProps> = ({ onNavigate }) => {
           )}
         </div>
       </section>
+
+      <DownloadAppModal
+        isOpen={isDownloadModalOpen}
+        onClose={() => setIsDownloadModalOpen(false)}
+      />
     </div>
   );
 };

@@ -1,5 +1,6 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { SecretIndicator } from './SecretIndicator';
+import { DownloadAppModal } from './DownloadAppModal';
 import { type ChatPilotUser, getUserInitials } from '../lib/supabase';
 import { 
   LayoutDashboard, 
@@ -11,6 +12,7 @@ import {
   Database,
   Settings, 
   UploadCloud,
+  Download,
   X,
   Radio,
   Sparkles,
@@ -40,6 +42,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onLogout,
   user
 }) => {
+  const [isDownloadModalOpen, setIsDownloadModalOpen] = useState(false);
+
   const navItems = [
     { id: 'overview', label: 'Overview', icon: LayoutDashboard },
     { id: 'assistant', label: 'Ask ChatPilot', icon: Bot, isNew: true },
@@ -130,8 +134,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
           })}
         </nav>
 
-        {/* Action: Import Corpus */}
-        <div className="p-3 border-t border-[#c6c6cb]/40">
+        {/* Action: Import Corpus & Get App */}
+        <div className="p-3 border-t border-[#c6c6cb]/40 space-y-2">
           <button
             onClick={() => {
               onOpenImporter();
@@ -141,6 +145,17 @@ export const Sidebar: React.FC<SidebarProps> = ({
           >
             <UploadCloud className="w-3.5 h-3.5 text-[#76777c]" />
             Import Corpus (.TXT)
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setIsDownloadModalOpen(true);
+              if (onCloseMobile) onCloseMobile();
+            }}
+            className="w-full flex items-center justify-center gap-2 px-3 py-2 text-xs font-mono font-bold rounded-xl bg-[#f5f3f0] hover:bg-[#efeeeb] text-[#1b1c1a] border border-[#c6c6cb]/80 shadow-2xs active:scale-98 transition"
+          >
+            <Download className="w-3.5 h-3.5 text-[#ac3400]" />
+            Get Mobile / Desktop App
           </button>
         </div>
       </div>
@@ -193,6 +208,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
           </div>
         </div>
       )}
+
+      <DownloadAppModal
+        isOpen={isDownloadModalOpen}
+        onClose={() => setIsDownloadModalOpen(false)}
+      />
     </>
   );
 };
