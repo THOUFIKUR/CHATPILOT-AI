@@ -7,6 +7,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Literal, Optional
 
 import httpx
+import razorpay
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 from supabase import Client
@@ -18,6 +19,7 @@ from services.quota_service import get_quota_summary, get_user_subscription, is_
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/billing", tags=["billing"])
+alias_router = APIRouter(prefix="/api", tags=["billing"])
 
 PLAN_PRICING_PAISE = {
     "monthly": 7900,    # INR 79 / month
@@ -31,12 +33,18 @@ class TimezoneUpdateRequest(BaseModel):
 
 class CreateOrderRequest(BaseModel):
     billing_cycle: Literal["monthly", "yearly"] = "monthly"
+    amount: Optional[int] = None
+    currency: str = "INR"
+    receipt: Optional[str] = None
 
 
 class VerifyPaymentRequest(BaseModel):
-    order_id: str
+    order_id: Optional[str] = None
     payment_id: Optional[str] = None
     signature: Optional[str] = None
+    razorpay_order_id: Optional[str] = None
+    razorpay_payment_id: Optional[str] = None
+    razorpay_signature: Optional[str] = None
     billing_cycle: Literal["monthly", "yearly"] = "monthly"
     payment_method_summary: Optional[str] = None
 
@@ -123,66 +131,73 @@ async def update_billing_timezone(
 
 
 @router.post("/razorpay/create-order")
+@alias_router.post("/create-order")
 async def create_razorpay_sandbox_order(
-    req: CreateOrderRequest,
+    req: CreateOrderRequest = CreateOrderRequest(),
     current_user: AuthenticatedUser = Depends(get_current_user),
     db: Client = Depends(get_user_supabase),
 ):
     billing_cycle = req.billing_cycle
-    amount_paise = PLAN_PRICING_PAISE[billing_cycle]
+    amount_paise = req.amount if req.amount is not None else PLAN_PRICING_PAISE[billing_cycle]
+    if amount_paise < 100:
+        raise HTTPException(status_code=400, detail="Minimum order amount is 100 paise (INR 1.00)")
+
+    currency = (req.currency or "INR").strip().upper() or "INR"
+    receipt = (req.receipt or f"cp_{current_user.id[:8]}_{uuid.uuid4().hex[:8]}").strip()
     key_id, key_secret = _get_sandbox_razorpay_keys()
 
     order_id = f"order_sim_{uuid.uuid4().hex[:16]}"
     sandbox_mode = "simulation"
-    checkout_key_id = "rzp_test_sandbox_sim"
+    checkout_key_id = key_id or "rzp_test_sandbox_sim"
 
     if key_id and key_secret:
         try:
-            async with httpx.AsyncClient(timeout=10.0) as client:
-                resp = await client.post(
-                    "https://api.razorpay.com/v1/orders",
-                    auth=(key_id, key_secret),
-                    json={
-                        "amount": amount_paise,
-                        "currency": "INR",
-                        "receipt": f"cp_{current_user.id[:8]}_{uuid.uuid4().hex[:8]}",
-                        "notes": {
-                            "owner_id": current_user.id,
-                            "billing_cycle": billing_cycle,
-                            "environment": "sandbox",
-                        },
-                    },
-                )
-            if resp.status_code in (200, 201):
-                rj = resp.json()
-                order_id = rj.get("id") or order_id
-                sandbox_mode = "razorpay_test"
-                checkout_key_id = key_id
-            else:
-                logger.warning(
-                    "Razorpay test order creation returned %s; using safe sandbox simulation",
-                    resp.status_code,
-                )
+            rzp_client = razorpay.Client(auth=(key_id, key_secret))
+            rj = rzp_client.order.create({
+                "amount": amount_paise,
+                "currency": currency,
+                "receipt": receipt,
+                "notes": {
+                    "owner_id": current_user.id,
+                    "billing_cycle": billing_cycle,
+                    "environment": "sandbox",
+                },
+            })
+            order_id = rj.get("id") or order_id
+            sandbox_mode = "razorpay_test"
+            checkout_key_id = key_id
+        except razorpay.errors.BadRequestError as exc:
+            logger.error("Razorpay bad request during order creation: %s", exc)
+            raise HTTPException(status_code=400, detail=f"Razorpay order error: {exc}")
+        except razorpay.errors.SignatureVerificationError as exc:
+            logger.error("Razorpay auth error during order creation: %s", exc)
+            raise HTTPException(status_code=401, detail="Razorpay authentication failed")
         except Exception as exc:
-            logger.warning("Razorpay test API unreachable (%s); using safe sandbox simulation", exc)
+            err_str = str(exc)
+            if "401" in err_str or "Authentication" in err_str:
+                raise HTTPException(status_code=401, detail="Razorpay authentication failed")
+            logger.error("Razorpay order creation API failed: %s", exc)
+            raise HTTPException(status_code=500, detail=f"Razorpay API error: {err_str}")
 
     db.table("payment_events").insert({
         "owner_id": current_user.id,
         "provider": "razorpay_sandbox",
         "order_id": order_id,
         "amount_paise": amount_paise,
-        "currency": "INR",
+        "currency": currency,
         "status": "created",
         "metadata": {
             "billing_cycle": billing_cycle,
             "sandbox_mode": sandbox_mode,
+            "receipt": receipt,
         },
     }).execute()
 
     return {
         "order_id": order_id,
+        "amount": amount_paise,
         "amount_paise": amount_paise,
-        "currency": "INR",
+        "currency": currency,
         "billing_cycle": billing_cycle,
         "key_id": checkout_key_id,
         "sandbox_mode": sandbox_mode,
@@ -192,14 +207,15 @@ async def create_razorpay_sandbox_order(
 
 
 @router.post("/razorpay/verify")
+@alias_router.post("/verify-payment")
 async def verify_razorpay_sandbox_payment(
     req: VerifyPaymentRequest,
     current_user: AuthenticatedUser = Depends(get_current_user),
     db: Client = Depends(get_user_supabase),
 ):
-    order_id = (req.order_id or "").strip()
+    order_id = (req.razorpay_order_id or req.order_id or "").strip()
     if not order_id:
-        raise HTTPException(status_code=400, detail="order_id is required")
+        raise HTTPException(status_code=400, detail="order_id / razorpay_order_id is required")
 
     # Verify the order belongs to this user
     order_res = (
@@ -222,25 +238,27 @@ async def verify_razorpay_sandbox_payment(
     amount_paise = int(order_row.get("amount_paise") or PLAN_PRICING_PAISE[billing_cycle])
 
     is_simulation = order_id.startswith("order_sim_") or order_meta.get("sandbox_mode") == "simulation"
-    payment_id = (req.payment_id or "").strip() or f"pay_sim_{uuid.uuid4().hex[:16]}"
+    raw_payment_id = (req.razorpay_payment_id or req.payment_id or "").strip()
+    raw_signature = (req.razorpay_signature or req.signature or "").strip()
+    payment_id = raw_payment_id or f"pay_sim_{uuid.uuid4().hex[:16]}"
 
     if not is_simulation:
         _, key_secret = _get_sandbox_razorpay_keys()
         if not key_secret:
             raise HTTPException(status_code=400, detail="RAZORPAY_KEY_SECRET is not configured for test verification")
-        if not req.signature:
-            raise HTTPException(status_code=400, detail="Razorpay signature is required")
+        if not raw_payment_id or not raw_signature:
+            raise HTTPException(status_code=400, detail="razorpay_payment_id and razorpay_signature are required")
         expected_sig = hmac.new(
             key_secret.encode("utf-8"),
-            f"{order_id}|{payment_id}".encode("utf-8"),
+            f"{order_id}|{raw_payment_id}".encode("utf-8"),
             hashlib.sha256,
         ).hexdigest()
-        if not hmac.compare_digest(expected_sig, req.signature.strip()):
+        if not hmac.compare_digest(expected_sig, raw_signature):
             db.table("payment_events").insert({
                 "owner_id": current_user.id,
                 "provider": "razorpay_sandbox",
                 "order_id": order_id,
-                "payment_id": payment_id,
+                "payment_id": raw_payment_id,
                 "amount_paise": amount_paise,
                 "currency": "INR",
                 "status": "failed",

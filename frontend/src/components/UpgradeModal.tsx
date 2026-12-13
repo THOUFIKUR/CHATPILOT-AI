@@ -108,8 +108,9 @@ export const UpgradeModal: React.FC<UpgradeModalProps> = ({
       if (order.sandbox_mode === 'razorpay_test') {
         const loaded = await loadRazorpayCheckoutScript();
         if (loaded && (window as any).Razorpay) {
+          const checkoutKey = order.key_id || (import.meta.env.VITE_RAZORPAY_KEY_ID as string | undefined) || '';
           const rzp = new (window as any).Razorpay({
-            key: order.key_id,
+            key: checkoutKey,
             amount: order.amount_paise,
             currency: order.currency,
             name: order.name,
@@ -117,6 +118,7 @@ export const UpgradeModal: React.FC<UpgradeModalProps> = ({
             order_id: order.order_id,
             handler: async (response: any) => {
               setVerifying(true);
+              setError(null);
               try {
                 await fetchApi('/billing/razorpay/verify', {
                   method: 'POST',
@@ -124,6 +126,9 @@ export const UpgradeModal: React.FC<UpgradeModalProps> = ({
                     order_id: response.razorpay_order_id || order.order_id,
                     payment_id: response.razorpay_payment_id,
                     signature: response.razorpay_signature,
+                    razorpay_order_id: response.razorpay_order_id || order.order_id,
+                    razorpay_payment_id: response.razorpay_payment_id,
+                    razorpay_signature: response.razorpay_signature,
                     billing_cycle: billingCycle,
                     payment_method_summary: 'Razorpay Test Checkout',
                   }),
@@ -136,7 +141,19 @@ export const UpgradeModal: React.FC<UpgradeModalProps> = ({
                 setVerifying(false);
               }
             },
+            modal: {
+              ondismiss: () => {
+                setLoading(false);
+                setVerifying(false);
+                setError('Payment checkout dismissed before completion.');
+              },
+            },
             theme: { color: '#1b1c1a' },
+          });
+          rzp.on('payment.failed', (resp: any) => {
+            setLoading(false);
+            setVerifying(false);
+            setError(resp?.error?.description || 'Razorpay payment failed. Please try again.');
           });
           rzp.open();
           setLoading(false);

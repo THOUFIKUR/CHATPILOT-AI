@@ -48,6 +48,7 @@ app.include_router(parveen_router.router)
 app.include_router(auth.router)
 app.include_router(connectors.router)
 app.include_router(billing.router)
+app.include_router(billing.alias_router)
 
 @app.on_event("startup")
 async def on_startup():

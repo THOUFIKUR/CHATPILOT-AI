@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import {
   Sparkles,
   ExternalLink,
@@ -108,6 +108,7 @@ export const MobileWelcomeView: React.FC<MobileWelcomeViewProps> = ({
   const [error, setError] = useState<string | null>(initialError);
   const [needsEmailVerification, setNeedsEmailVerification] = useState(false);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
+  const pendingGoogleNonceRef = useRef<string | null>(null);
 
   const device = getDeviceIdentifier();
 
@@ -567,6 +568,113 @@ export const MobileWelcomeView: React.FC<MobileWelcomeViewProps> = ({
     }
   };
 
+  useEffect(() => {
+    const handleNativeGoogleToken = async (e: Event) => {
+      const detail = (e as CustomEvent)?.detail || {};
+      const idToken = detail.idToken as string | undefined;
+      const rawNonce = pendingGoogleNonceRef.current || undefined;
+      pendingGoogleNonceRef.current = null;
+
+      if (!idToken) {
+        setOpeningProvider(null);
+        setError('Google sign-in did not return an ID token. Please try again.');
+        return;
+      }
+
+      setLoading(true);
+      setError(null);
+      try {
+        const { data, error: idTokenErr } = await supabase.auth.signInWithIdToken({
+          provider: 'google',
+          token: idToken,
+          ...(rawNonce ? { nonce: rawNonce } : {}),
+        });
+        if (idTokenErr) throw idTokenErr;
+        if (data?.user && data?.session) {
+          const directUser = formatSupabaseUser(data.user);
+          await finalizeMobileLogin(
+            directUser,
+            data.session.access_token,
+            data.session.refresh_token,
+            undefined,
+            false
+          );
+          return;
+        }
+        throw new Error('Google sign-in completed, but no active session was returned.');
+      } catch (err: any) {
+        const formatted = formatFriendlyAuthError(err?.message || 'Google sign-in failed.');
+        setError(formatted.message);
+      } finally {
+        setLoading(false);
+        setOpeningProvider(null);
+      }
+    };
+
+    const handleNativeGoogleError = (e: Event) => {
+      const detail = (e as CustomEvent)?.detail || {};
+      pendingGoogleNonceRef.current = null;
+      setOpeningProvider(null);
+      setLoading(false);
+      if (detail.code === 'cancelled') {
+        setError('Google sign-in was cancelled.');
+      } else {
+        setError(detail.message || 'Google sign-in failed.');
+      }
+    };
+
+    window.addEventListener('chatpilot:native_google_id_token', handleNativeGoogleToken);
+    window.addEventListener('chatpilot:native_google_error', handleNativeGoogleError);
+    return () => {
+      window.removeEventListener('chatpilot:native_google_id_token', handleNativeGoogleToken);
+      window.removeEventListener('chatpilot:native_google_error', handleNativeGoogleError);
+    };
+  }, []);
+
+  const handleNativeGoogleSignIn = async () => {
+    setError(null);
+    setSuccessMsg(null);
+    setNeedsEmailVerification(false);
+
+    // Prevent stale browser relay flags from interfering with native Google sign-in
+    try {
+      sessionStorage.removeItem('chatpilot_return_to');
+      sessionStorage.removeItem('chatpilot_relay_active');
+      sessionStorage.removeItem('chatpilot_relay_done');
+      localStorage.removeItem('chatpilot_return_to');
+      localStorage.removeItem('chatpilot_return_to_ts');
+    } catch {}
+
+    const bridge = (window as any).AndroidApp;
+    const googleWebClientId = (import.meta.env.VITE_GOOGLE_WEB_CLIENT_ID as string | undefined)?.trim() || '';
+
+    if (bridge && typeof bridge.startNativeGoogleSignIn === 'function') {
+      if (!googleWebClientId) {
+        setError('Native Google Sign-In requires VITE_GOOGLE_WEB_CLIENT_ID (Google Web OAuth Client ID) to be configured for the Android build.');
+        return;
+      }
+
+      setOpeningProvider('google');
+      try {
+        const rawBytes = new Uint8Array(32);
+        crypto.getRandomValues(rawBytes);
+        const rawNonce = Array.from(rawBytes, (b) => b.toString(16).padStart(2, '0')).join('');
+        const hashBuffer = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(rawNonce));
+        const hashedNonce = Array.from(new Uint8Array(hashBuffer), (b) => b.toString(16).padStart(2, '0')).join('');
+        pendingGoogleNonceRef.current = rawNonce;
+        bridge.startNativeGoogleSignIn(googleWebClientId, hashedNonce);
+      } catch (e: any) {
+        pendingGoogleNonceRef.current = null;
+        setOpeningProvider(null);
+        setError(e?.message || 'Unable to start native Google Sign-In.');
+      }
+      return;
+    }
+
+    // Fallback for non-Android native wrapper (e.g. desktop)
+    handleBrowserClick('google');
+  };
+
   const handleBrowserClick = (provider?: 'google' | 'github') => {
     setError(null);
     setSuccessMsg(null);
@@ -704,17 +812,17 @@ export const MobileWelcomeView: React.FC<MobileWelcomeViewProps> = ({
               </span>
             </div>
 
-            {/* Continue with Google (System Browser + Deep-Link Relay) */}
+            {/* Continue with Google (Native Android Credential Manager) */}
             <button
               type="button"
-              onClick={() => handleBrowserClick('google')}
-              disabled={Boolean(openingProvider)}
+              onClick={handleNativeGoogleSignIn}
+              disabled={Boolean(openingProvider) || loading}
               className="w-full py-3 px-4 rounded-2xl bg-white border border-[#c6c6cb] hover:bg-[#f5f3f0] active:scale-[0.98] text-[#1b1c1a] font-serif text-xs font-semibold shadow-2xs flex items-center justify-center gap-2.5 transition disabled:opacity-60"
             >
               {openingProvider === 'google' ? (
                 <>
                   <RefreshCw className="w-4 h-4 animate-spin text-[#ac3400]" />
-                  <span>Opening Google in Browser...</span>
+                  <span>Selecting Google Account...</span>
                 </>
               ) : (
                 <>
@@ -725,29 +833,6 @@ export const MobileWelcomeView: React.FC<MobileWelcomeViewProps> = ({
                     <path fill="#EA4335" d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.06l3.66 2.84c.87-2.6 3.3-4.52 6.16-4.52z" />
                   </svg>
                   <span>Continue with Google</span>
-                  <ExternalLink className="w-3.5 h-3.5 text-[#76777c] ml-auto" />
-                </>
-              )}
-            </button>
-
-            {/* Continue with GitHub (System Browser + Deep-Link Relay) */}
-            <button
-              type="button"
-              onClick={() => handleBrowserClick('github')}
-              disabled={Boolean(openingProvider)}
-              className="w-full py-3 px-4 rounded-2xl bg-white border border-[#c6c6cb] hover:bg-[#f5f3f0] active:scale-[0.98] text-[#1b1c1a] font-serif text-xs font-semibold shadow-2xs flex items-center justify-center gap-2.5 transition disabled:opacity-60"
-            >
-              {openingProvider === 'github' ? (
-                <>
-                  <RefreshCw className="w-4 h-4 animate-spin text-[#ac3400]" />
-                  <span>Opening GitHub in Browser...</span>
-                </>
-              ) : (
-                <>
-                  <svg className="w-4 h-4 fill-current text-[#1b1c1a] shrink-0" viewBox="0 0 24 24">
-                    <path d="M12 0C5.37 0 0 5.37 0 12c0 5.31 3.435 9.795 8.205 11.385.6.105.825-.255.825-.57 0-.285-.015-1.23-.015-2.235-3.015.555-3.795-.735-4.035-1.41-.135-.345-.72-1.41-1.23-1.695-.42-.225-1.02-.78-.015-.795.945-.015 1.62.87 1.845 1.23 1.08 1.815 2.805 1.305 3.495.99.105-.78.42-1.305.765-1.605-2.67-.3-5.46-1.335-5.46-5.925 0-1.305.465-2.385 1.23-3.225-.12-.3-.54-1.53.12-3.18 0 0 1.005-.315 3.3 1.23.96-.27 1.98-.405 3-.405s2.04.135 3 .405c2.295-1.56 3.3-1.23 3.3-1.23.66 1.65.24 2.88.12 3.18.765.84 1.23 1.905 1.23 3.225 0 4.605-2.805 5.625-5.475 5.925.435.375.81 1.095.81 2.22 0 1.605-.015 2.895-.015 3.3 0 .315.225.69.825.57A12.02 12.02 0 0024 12c0-6.63-5.37-12-12-12z" />
-                  </svg>
-                  <span>Continue with GitHub</span>
                   <ExternalLink className="w-3.5 h-3.5 text-[#76777c] ml-auto" />
                 </>
               )}

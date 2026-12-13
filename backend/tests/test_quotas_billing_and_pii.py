@@ -201,12 +201,38 @@ async def test_live_free_tier_limits_3_4_contacts_1_2_groups_10_11_replies_and_r
             json_body={
                 "order_id": ord_json["order_id"],
                 "payment_id": f"pay_sim_{tag}",
+                "signature": "invalid_sig",
                 "billing_cycle": "monthly",
-                "payment_method_summary": "UPI • Sandbox (success@razorpay)",
             },
         )
+        if not ord_json["order_id"].startswith("order_sim_"):
+            assert ver_resp.status_code == 400, f"Expected 400 on bad signature, got {ver_resp.status_code}"
+            import hashlib, hmac as _hmac
+            secret = os.getenv("RAZORPAY_KEY_SECRET", "")
+            pay_id = f"pay_test_{tag}"
+            sig = _hmac.new(secret.encode(), f"{ord_json['order_id']}|{pay_id}".encode(), hashlib.sha256).hexdigest()
+            ver_resp = await _asgi_request(
+                "POST",
+                "/api/verify-payment",
+                headers=headers,
+                json_body={
+                    "razorpay_order_id": ord_json["order_id"],
+                    "razorpay_payment_id": pay_id,
+                    "razorpay_signature": sig,
+                    "billing_cycle": "monthly",
+                    "payment_method_summary": "Razorpay Test Checkout",
+                },
+            )
         assert ver_resp.status_code == 200, ver_resp.text
         assert ver_resp.json()["subscription"]["plan_tier"] == "premium"
+
+        low_amt = await _asgi_request(
+            "POST",
+            "/api/create-order",
+            headers=headers,
+            json_body={"amount": 50, "currency": "INR"},
+        )
+        assert low_amt.status_code == 400, low_amt.text
 
         # 5. Now 4th contact and 2nd group succeed under Premium
         r4_ok = await _asgi_request(
