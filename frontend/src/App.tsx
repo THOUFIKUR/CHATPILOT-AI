@@ -29,6 +29,7 @@ import {
 } from './lib/supabase';
 import { initDeepLinkListener, isNativeApp } from './lib/authBrowser';
 import { Menu, AlertTriangle, LogOut } from 'lucide-react';
+import { capturePageview, identifyUser, resetAnalytics, track } from './lib/analytics';
 
 export function App() {
   const [showSplash, setShowSplash] = useState(true);
@@ -49,6 +50,7 @@ export function App() {
   const [isUpgradeModalOpen, setIsUpgradeModalOpen] = useState(false);
   const [isTutorialOpen, setIsTutorialOpen] = useState(false);
   const checkedTutorialForUserRef = useRef<string | null>(null);
+  const analyticsIdentifiedUserRef = useRef<string | null>(null);
 
   const lastUserIdRef = useRef<string | null>(null);
   const pairedUserIdRef = useRef<string | null>(null);
@@ -151,6 +153,24 @@ export function App() {
       }
     }
   }, [clearAuthAndReset, resetForUserSwitch]);
+
+  useEffect(() => {
+    if (!authReady) return;
+    if (user?.id) {
+      identifyUser(user.id);
+      if (analyticsIdentifiedUserRef.current !== user.id) {
+        track('chatpilot_user_signed_in');
+        analyticsIdentifiedUserRef.current = user.id;
+      }
+    } else if (analyticsIdentifiedUserRef.current) {
+      resetAnalytics();
+      analyticsIdentifiedUserRef.current = null;
+    }
+  }, [authReady, user?.id]);
+
+  useEffect(() => {
+    if (authReady && user?.id) capturePageview(currentTab);
+  }, [authReady, user?.id, currentTab]);
 
   // Handle verified Supabase session restoration, deep links, auth state changes, and revocation
   useEffect(() => {
@@ -344,6 +364,7 @@ export function App() {
   };
 
   const handleLogout = async () => {
+    track('chatpilot_user_signed_out');
     try {
       const dev = getDeviceIdentifier();
       await api.logout({ device_identifier: dev.id });
@@ -511,7 +532,10 @@ export function App() {
         currentTab={currentTab}
         onSelectTab={setCurrentTab}
         pendingCount={pendingCount}
-        onOpenImporter={() => setIsImporterOpen(true)}
+        onOpenImporter={() => {
+          track('chatpilot_corpus_import_opened');
+          setIsImporterOpen(true);
+        }}
         isOpenMobile={isMobileDrawerOpen}
         onCloseMobile={() => setIsMobileDrawerOpen(false)}
         onLogout={handleLogout}
