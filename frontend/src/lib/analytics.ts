@@ -3,10 +3,10 @@ type PostHogClient = {
   capture: (event: string, properties?: Record<string, unknown>) => void;
   identify: (distinctId: string) => void;
   reset: () => void;
+  push: (args: unknown[]) => number;
   _i?: unknown[][];
-  people?: { [key: string]: unknown };
+  people?: { push?: (args: unknown[]) => number; [key: string]: unknown };
   __SV?: number;
-  toString?: (verbose?: boolean) => string;
   [key: string]: unknown;
 };
 
@@ -23,23 +23,25 @@ let initialized = false;
 export function initializeAnalytics() {
   if (initialized || !TOKEN || !API_HOST || typeof window === 'undefined') return;
 
-  // PostHog's official queue bootstrap: calls made before array.js loads are
-  // queued and replayed by the SDK instead of being lost.
-  const posthog = (window.posthog = window.posthog || ({} as PostHogClient));
+  // PostHog's queue bootstrap preserves calls made before its SDK script loads.
+  const posthog = (window.posthog = window.posthog || ([] as unknown as PostHogClient));
   if (posthog.__SV) return;
 
-  const stub = posthog as PostHogClient & { push: (args: unknown[]) => void };
+  const stub = posthog;
   stub._i = stub._i || [];
-  stub.people = stub.people || {};
-  stub.toString = () => 'posthog (stub)';
-  (stub.people as { toString?: () => string }).toString = () => 'posthog.people (stub)';
+  stub.people = stub.people || ([] as unknown as NonNullable<PostHogClient['people']>);
 
-  const queueMethod = (method: string) => {
-    (stub as unknown as Record<string, (...args: unknown[]) => void>)[method] = (...args) => {
-      stub._i!.push([method, ...args]);
+  const queueMethod = (target: PostHogClient | NonNullable<PostHogClient['people']>, method: string) => {
+    (target as Record<string, unknown>)[method] = (...args: unknown[]) => {
+      target.push([method, ...args]);
     };
   };
-  ['capture', 'identify', 'reset'].forEach(queueMethod);
+  ['capture', 'identify', 'reset'].forEach((method) => queueMethod(stub, method));
+  queueMethod(stub.people, 'set');
+  queueMethod(stub.people, 'set_once');
+  queueMethod(stub.people, 'increment');
+  queueMethod(stub.people, 'append');
+  queueMethod(stub.people, 'union');
 
   const script = document.createElement('script');
   script.async = true;
@@ -48,8 +50,7 @@ export function initializeAnalytics() {
   script.src = `${assetsHost}/static/array.js`;
   script.onerror = () => console.warn('[Analytics] PostHog SDK could not be loaded.');
 
-  // Queue the init call in the same format consumed by PostHog's loader.
-  stub._i.push(['init', TOKEN, {
+  stub._i.push([TOKEN, {
     api_host: API_HOST,
     autocapture: false,
     capture_pageview: false,
