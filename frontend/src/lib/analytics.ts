@@ -5,7 +5,7 @@ type PostHogClient = {
   reset: () => void;
   push: (args: unknown[]) => number;
   _i?: unknown[][];
-  people?: { push?: (args: unknown[]) => number; [key: string]: unknown };
+  people?: { push: (args: unknown[]) => number; [key: string]: unknown };
   __SV?: number;
   [key: string]: unknown;
 };
