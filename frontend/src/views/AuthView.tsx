@@ -26,6 +26,9 @@ import {
   getDeviceIdentifier,
   formatSupabaseUser,
   setAndroidCompanionCredentials,
+  setPendingReturnTo,
+  getPendingReturnTo,
+  clearPendingReturnTo,
   type ChatPilotUser,
 } from '../lib/supabase';
 import { MobileWelcomeView } from './MobileWelcomeView';
@@ -152,9 +155,9 @@ export const AuthView: React.FC<AuthViewProps> = ({
     const params = new URLSearchParams(window.location.search);
     const paramReturnTo = params.get('return_to');
     if (paramReturnTo && paramReturnTo.startsWith('chatpilot://')) {
-      sessionStorage.setItem('chatpilot_return_to', paramReturnTo);
+      setPendingReturnTo(paramReturnTo);
     }
-    const returnTo = paramReturnTo || sessionStorage.getItem('chatpilot_return_to');
+    const returnTo = getPendingReturnTo();
     const hash = window.location.hash;
     const hashParams = new URLSearchParams(hash.startsWith('#') ? hash.substring(1) : hash);
     const code = params.get('code');
@@ -164,7 +167,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
     const urlError = hashParams.get('error_description') || hashParams.get('error') || params.get('error_description') || params.get('error');
     if (urlError) {
       if (returnTo && returnTo.startsWith('chatpilot://')) {
-        sessionStorage.removeItem('chatpilot_return_to');
+        clearPendingReturnTo();
         const errorTarget = `${returnTo}#error=${encodeURIComponent(urlError)}`;
         triggerAppRedirect(errorTarget);
         return;
@@ -177,7 +180,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
     if (returnTo && returnTo.startsWith('chatpilot://')) {
       // A. Implicit flow callback (#access_token=...)
       if (hasImplicitTokens) {
-        sessionStorage.removeItem('chatpilot_return_to');
+        clearPendingReturnTo();
         const target = `${returnTo}${hash}`;
         console.log('[AuthView] Bouncing implicit OAuth callback to native app');
         triggerAppRedirect(target);
@@ -197,7 +200,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
         supabase.auth.getSession().then(({ data: { session } }) => {
           if (session?.access_token) {
             if (pkceFallbackTimer) clearTimeout(pkceFallbackTimer);
-            sessionStorage.removeItem('chatpilot_return_to');
+            clearPendingReturnTo();
             const target = `${returnTo}#access_token=${session.access_token}&refresh_token=${session.refresh_token || ''}&type=bearer`;
             triggerAppRedirect(target);
           }
@@ -226,7 +229,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
           // D. No provider switch requested: if an active session already exists, bounce to app
           supabase.auth.getSession().then(({ data: { session } }) => {
             if (session?.access_token) {
-              sessionStorage.removeItem('chatpilot_return_to');
+              clearPendingReturnTo();
               const target = `${returnTo}#access_token=${session.access_token}&refresh_token=${session.refresh_token || ''}&type=bearer`;
               triggerAppRedirect(target);
             }
@@ -281,9 +284,9 @@ export const AuthView: React.FC<AuthViewProps> = ({
         setMode('create-new-password');
       } else if (event === 'SIGNED_IN' && session) {
         // If logged in on hosted web with return_to, bounce to app
-        const currentReturnTo = new URLSearchParams(window.location.search).get('return_to') || sessionStorage.getItem('chatpilot_return_to');
+        const currentReturnTo = getPendingReturnTo();
         if (currentReturnTo && currentReturnTo.startsWith('chatpilot://')) {
-          sessionStorage.removeItem('chatpilot_return_to');
+          clearPendingReturnTo();
           const target = `${currentReturnTo}#access_token=${session.access_token}&refresh_token=${session.refresh_token || ''}&type=bearer`;
           triggerAppRedirect(target);
         }
@@ -680,19 +683,17 @@ export const AuthView: React.FC<AuthViewProps> = ({
     setError(null);
     setSocialLoading(provider);
 
-    const params = new URLSearchParams(window.location.search);
-    const returnTo = params.get('return_to') || sessionStorage.getItem('chatpilot_return_to');
-    if (returnTo && returnTo.startsWith('chatpilot://')) {
-      sessionStorage.setItem('chatpilot_return_to', returnTo);
+    const returnTo = getPendingReturnTo();
+    if (returnTo) {
+      setPendingReturnTo(returnTo);
     }
 
     // Platform-aware redirect URL:
-    // NEVER include provider= in redirectTo so OAuth callback never re-triggers sign-in
+    // Use exact window.location.origin (never append ?return_to=...) so Supabase
+    // Redirect URL matching succeeds identically to web login and never falls back to localhost.
     let redirectUrl = window.location.origin;
     if (isNative) {
       redirectUrl = 'chatpilot://auth';
-    } else if (returnTo) {
-      redirectUrl = `${window.location.origin}${window.location.pathname}?return_to=${encodeURIComponent(returnTo)}`;
     }
 
     try {

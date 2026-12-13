@@ -25,6 +25,7 @@ import {
   formatSupabaseUser,
   getUserInitials,
   setAndroidCompanionCredentials,
+  getPendingReturnTo,
   type ChatPilotUser,
 } from './lib/supabase';
 import { initDeepLinkListener, isNativeApp } from './lib/authBrowser';
@@ -165,9 +166,7 @@ export function App() {
   useEffect(() => {
     const isBouncingToNative = () => {
       if (isNativeApp()) return false;
-      const params = new URLSearchParams(window.location.search);
-      const returnTo = params.get('return_to') || sessionStorage.getItem('chatpilot_return_to');
-      return Boolean(returnTo && returnTo.startsWith('chatpilot://'));
+      return Boolean(getPendingReturnTo());
     };
 
     // 0. Listen for native deep link auth callback (chatpilot://auth)

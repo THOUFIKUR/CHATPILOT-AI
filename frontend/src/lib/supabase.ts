@@ -31,6 +31,43 @@ const EXPLICIT_USER_LOCAL_STORAGE_KEYS = [
   'chatpilot_companion_token',
 ];
 
+export function setPendingReturnTo(url: string): void {
+  if (!url || !url.startsWith('chatpilot://')) return;
+  try {
+    sessionStorage.setItem('chatpilot_return_to', url);
+    localStorage.setItem('chatpilot_return_to', url);
+    localStorage.setItem('chatpilot_return_to_ts', String(Date.now()));
+  } catch {}
+}
+
+export function getPendingReturnTo(): string | null {
+  try {
+    if (typeof window !== 'undefined') {
+      const param = new URLSearchParams(window.location.search).get('return_to');
+      if (param && param.startsWith('chatpilot://')) {
+        setPendingReturnTo(param);
+        return param;
+      }
+    }
+    const ss = sessionStorage.getItem('chatpilot_return_to');
+    if (ss && ss.startsWith('chatpilot://')) return ss;
+    const ls = localStorage.getItem('chatpilot_return_to');
+    const ts = Number(localStorage.getItem('chatpilot_return_to_ts') || '0');
+    if (ls && ls.startsWith('chatpilot://') && Date.now() - ts < 10 * 60 * 1000) {
+      return ls;
+    }
+  } catch {}
+  return null;
+}
+
+export function clearPendingReturnTo(): void {
+  try {
+    sessionStorage.removeItem('chatpilot_return_to');
+    localStorage.removeItem('chatpilot_return_to');
+    localStorage.removeItem('chatpilot_return_to_ts');
+  } catch {}
+}
+
 export function formatSupabaseUser(user: any): ChatPilotUser {
   const email = user?.email || '';
   const name =
@@ -106,6 +143,9 @@ export function clearUserSessionState(options?: {
     for (let i = 0; i < localStorage.length; i++) {
       const key = localStorage.key(i);
       if (!key || PRESERVED_LOCAL_STORAGE_KEYS.has(key)) continue;
+      if (options?.preserveReturnTo && (key === 'chatpilot_return_to' || key === 'chatpilot_return_to_ts')) {
+        continue;
+      }
       if (key.startsWith('sb-') || key.startsWith('chatpilot_')) {
         keysToRemove.push(key);
       }
