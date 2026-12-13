@@ -31,7 +31,16 @@ import { initDeepLinkListener, isNativeApp } from './lib/authBrowser';
 import { Menu, AlertTriangle, LogOut } from 'lucide-react';
 
 export function App() {
-  const [showSplash, setShowSplash] = useState(true);
+  const isNativeRelay =
+    typeof window !== 'undefined' &&
+    !isNativeApp() &&
+    (() => {
+      const params = new URLSearchParams(window.location.search);
+      const returnTo = params.get('return_to') || sessionStorage.getItem('chatpilot_return_to');
+      return Boolean(returnTo && returnTo.startsWith('chatpilot://'));
+    })();
+
+  const [showSplash, setShowSplash] = useState(() => !isNativeRelay);
   const [authReady, setAuthReady] = useState(false);
   const [user, setUser] = useState<ChatPilotUser | null>(null);
   const [revocationMessage, setRevocationMessage] = useState<string | null>(null);
@@ -358,8 +367,8 @@ export function App() {
     clearAuthAndReset();
   };
 
-  // 1. Splash Screen
-  if (showSplash || !authReady) {
+  // 1. Splash Screen (skip completely when relaying OAuth back to native app)
+  if ((showSplash || !authReady) && !isNativeRelay) {
     return <SplashScreen onComplete={() => setShowSplash(false)} />;
   }
 

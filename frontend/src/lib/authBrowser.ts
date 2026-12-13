@@ -257,15 +257,29 @@ export async function exchangeAndRestoreSession(
   return false;
 }
 
+let lastProcessedAuthUrl: string | null = null;
+let lastProcessedAuthAt = 0;
+
 /**
  * Initializes deep link listener on native Android / Windows.
  */
 export function initDeepLinkListener(onAuthenticated: (user: any) => void): () => void {
+  const processAuthUrl = async (rawUrl: string) => {
+    const now = Date.now();
+    if (lastProcessedAuthUrl === rawUrl && now - lastProcessedAuthAt < 10000) {
+      console.log('[AuthBrowser] Skipping duplicate deep link callback:', rawUrl);
+      return;
+    }
+    lastProcessedAuthUrl = rawUrl;
+    lastProcessedAuthAt = now;
+    await exchangeAndRestoreSession(rawUrl, onAuthenticated);
+  };
+
   const handleCallbackEvent = async (e: any) => {
     const rawUrl = e.detail?.url;
     if (rawUrl) {
       console.log('[AuthBrowser] Received deep link callback:', rawUrl);
-      await exchangeAndRestoreSession(rawUrl, onAuthenticated);
+      await processAuthUrl(rawUrl);
     }
   };
 
@@ -278,7 +292,7 @@ export function initDeepLinkListener(onAuthenticated: (user: any) => void): () =
       const pending = win.AndroidApp.getPendingAuthUrl();
       if (pending && pending.startsWith('chatpilot://auth')) {
         console.log('[AuthBrowser] Processing cold-start pending auth URL:', pending);
-        exchangeAndRestoreSession(pending, onAuthenticated);
+        processAuthUrl(pending);
       }
     } catch (e) {
       console.warn('[AuthBrowser] Cold start check note:', e);
