@@ -26,15 +26,11 @@ import {
   getDeviceIdentifier,
   formatSupabaseUser,
   setAndroidCompanionCredentials,
-  setPendingReturnTo,
-  getPendingReturnTo,
-  clearPendingReturnTo,
   type ChatPilotUser,
 } from '../lib/supabase';
 import { MobileWelcomeView } from './MobileWelcomeView';
 import { getAuthWebUrl, isNativeApp, openAuthInSystemBrowser } from '../lib/authBrowser';
 import { track } from '../lib/analytics';
-import { DownloadAppButton, DownloadAppModal } from '../components/DownloadAppModal';
 
 interface AuthViewProps {
   onAuthenticated: (user: ChatPilotUser, options?: { alreadyPaired?: boolean }) => void;
@@ -107,27 +103,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
   const [isNative] = useState(() => isNativeApp());
   const [showDirectLogin, setShowDirectLogin] = useState(false);
   const [isWaitingForCallback, setIsWaitingForCallback] = useState(false);
-  const [isCompletingSignIn, setIsCompletingSignIn] = useState(false);
   const [redirectingToApp, setRedirectingToApp] = useState<string | null>(null);
-  const [isDownloadOpen, setIsDownloadOpen] = useState(false);
-  const hasAttemptedAppRedirectRef = useRef(false);
-
-  const triggerAppRedirect = (target: string) => {
-    setIsCompletingSignIn(false);
-    setRedirectingToApp(target);
-    try {
-      sessionStorage.setItem('chatpilot_relay_active', '1');
-      sessionStorage.setItem('chatpilot_relay_done', '1');
-    } catch {}
-    if (!hasAttemptedAppRedirectRef.current) {
-      hasAttemptedAppRedirectRef.current = true;
-      setTimeout(() => {
-        try {
-          window.location.href = target;
-        } catch {}
-      }, 200);
-    }
-  };
 
   // Active Device Conflict Dialog state
   const [conflictModal, setConflictModal] = useState<{
@@ -155,28 +131,21 @@ export const AuthView: React.FC<AuthViewProps> = ({
 
   // Supabase Password Reset Link Recovery Listener & Web OAuth Relay Listener
   useEffect(() => {
-    let isMounted = true;
-    let pkceFallbackTimer: ReturnType<typeof setTimeout> | null = null;
-
     // 0. Detect returning from OAuth with return_to for Mobile App bounce
     const params = new URLSearchParams(window.location.search);
-    const paramReturnTo = params.get('return_to');
-    if (paramReturnTo && paramReturnTo.startsWith('chatpilot://')) {
-      setPendingReturnTo(paramReturnTo);
-    }
-    const returnTo = getPendingReturnTo();
+    const returnTo = params.get('return_to') || sessionStorage.getItem('chatpilot_return_to');
     const hash = window.location.hash;
     const hashParams = new URLSearchParams(hash.startsWith('#') ? hash.substring(1) : hash);
-    const code = params.get('code');
-    const hasImplicitTokens = Boolean(hash && (hash.includes('access_token=') || hash.includes('refresh_token=')));
-    const requestedProvider = params.get('provider');
 
     const urlError = hashParams.get('error_description') || hashParams.get('error') || params.get('error_description') || params.get('error');
     if (urlError) {
       if (returnTo && returnTo.startsWith('chatpilot://')) {
-        clearPendingReturnTo();
+        sessionStorage.removeItem('chatpilot_return_to');
         const errorTarget = `${returnTo}#error=${encodeURIComponent(urlError)}`;
-        triggerAppRedirect(errorTarget);
+        setRedirectingToApp(errorTarget);
+        setTimeout(() => {
+          window.location.href = errorTarget;
+        }, 300);
         return;
       }
       const formatted = formatFriendlyAuthError(urlError);
@@ -185,63 +154,26 @@ export const AuthView: React.FC<AuthViewProps> = ({
     }
 
     if (returnTo && returnTo.startsWith('chatpilot://')) {
-      // A. Implicit flow callback (#access_token=...)
-      if (hasImplicitTokens) {
-        clearPendingReturnTo();
+      if (hash && (hash.includes('access_token=') || hash.includes('refresh_token='))) {
+        sessionStorage.removeItem('chatpilot_return_to');
         const target = `${returnTo}${hash}`;
-        console.log('[AuthView] Bouncing implicit OAuth callback to native app');
-        triggerAppRedirect(target);
+        console.log('[AuthView] Bouncing OAuth callback to native app:', target);
+        setRedirectingToApp(target);
+        setTimeout(() => {
+          window.location.href = target;
+        }, 300);
         return;
       }
 
-      // B. PKCE flow callback (?code=...)
-      if (code) {
-        setIsCompletingSignIn(true);
-        pkceFallbackTimer = setTimeout(() => {
-          if (isMounted && !hasAttemptedAppRedirectRef.current) {
-            setIsCompletingSignIn(false);
-            setError('Sign-in could not be completed or the link expired. Please try again.');
-          }
-        }, 6000);
-
-        supabase.auth.getSession().then(({ data: { session } }) => {
-          if (session?.access_token) {
-            if (pkceFallbackTimer) clearTimeout(pkceFallbackTimer);
-            clearPendingReturnTo();
-            const target = `${returnTo}#access_token=${session.access_token}&refresh_token=${session.refresh_token || ''}&type=bearer`;
-            triggerAppRedirect(target);
-          }
-        }).catch(() => {
-          if (isMounted && !hasAttemptedAppRedirectRef.current) {
-            if (pkceFallbackTimer) clearTimeout(pkceFallbackTimer);
-            setIsCompletingSignIn(false);
-            setError('Sign-in could not be completed. Please try again.');
-          }
-        });
-      } else if (!urlError) {
-        // C. Initial launch from native app with ?provider=google|github
-        if (requestedProvider === 'google' || requestedProvider === 'github') {
-          try {
-            const cleanUrl = new URL(window.location.href);
-            cleanUrl.searchParams.delete('provider');
-            window.history.replaceState({}, document.title, cleanUrl.toString());
-          } catch {}
-
-          if (!autoOAuthTriggeredRef.current) {
-            autoOAuthTriggeredRef.current = true;
-            setIsCompletingSignIn(true);
-            handleSocialLogin(requestedProvider);
-          }
-        } else {
-          // D. No provider switch requested: if an active session already exists, bounce to app
-          supabase.auth.getSession().then(({ data: { session } }) => {
-            if (session?.access_token) {
-              clearPendingReturnTo();
-              const target = `${returnTo}#access_token=${session.access_token}&refresh_token=${session.refresh_token || ''}&type=bearer`;
-              triggerAppRedirect(target);
-            }
-          });
-        }
+      // If opened from native app with ?provider=google|github, automatically initiate OAuth
+      const requestedProvider = params.get('provider');
+      if (
+        (requestedProvider === 'google' || requestedProvider === 'github') &&
+        !urlError &&
+        !autoOAuthTriggeredRef.current
+      ) {
+        autoOAuthTriggeredRef.current = true;
+        handleSocialLogin(requestedProvider);
       }
     }
 
@@ -291,18 +223,19 @@ export const AuthView: React.FC<AuthViewProps> = ({
         setMode('create-new-password');
       } else if (event === 'SIGNED_IN' && session) {
         // If logged in on hosted web with return_to, bounce to app
-        const currentReturnTo = getPendingReturnTo();
+        const currentReturnTo = new URLSearchParams(window.location.search).get('return_to') || sessionStorage.getItem('chatpilot_return_to');
         if (currentReturnTo && currentReturnTo.startsWith('chatpilot://')) {
-          clearPendingReturnTo();
+          sessionStorage.removeItem('chatpilot_return_to');
           const target = `${currentReturnTo}#access_token=${session.access_token}&refresh_token=${session.refresh_token || ''}&type=bearer`;
-          triggerAppRedirect(target);
+          setRedirectingToApp(target);
+          setTimeout(() => {
+            window.location.href = target;
+          }, 300);
         }
       }
     });
 
     return () => {
-      isMounted = false;
-      if (pkceFallbackTimer) clearTimeout(pkceFallbackTimer);
       window.removeEventListener('chatpilot:auth_error', handleAuthErrorEvent);
       window.removeEventListener('chatpilot:auth_recovery', handleAuthRecoveryEvent);
       subscription.unsubscribe();
@@ -350,7 +283,10 @@ export const AuthView: React.FC<AuthViewProps> = ({
     if (returnTo && returnTo.startsWith('chatpilot://')) {
       sessionStorage.removeItem('chatpilot_return_to');
       const callbackTarget = `${returnTo}#access_token=${token}&refresh_token=${refreshToken || ''}&user=${encodeURIComponent(JSON.stringify(normalizedUser))}`;
-      triggerAppRedirect(callbackTarget);
+      setRedirectingToApp(callbackTarget);
+      setTimeout(() => {
+        window.location.href = callbackTarget;
+      }, 300);
       return;
     }
     onAuthenticated(normalizedUser, { alreadyPaired });
@@ -691,17 +627,19 @@ export const AuthView: React.FC<AuthViewProps> = ({
     setError(null);
     setSocialLoading(provider);
 
-    const returnTo = getPendingReturnTo();
+    const params = new URLSearchParams(window.location.search);
+    const returnTo = params.get('return_to');
     if (returnTo) {
-      setPendingReturnTo(returnTo);
+      sessionStorage.setItem('chatpilot_return_to', returnTo);
     }
 
     // Platform-aware redirect URL:
-    // Use exact window.location.origin (never append ?return_to=...) so Supabase
-    // Redirect URL matching succeeds identically to web login and never falls back to localhost.
+    // If running in browser or relaying to mobile app, use origin callback
     let redirectUrl = window.location.origin;
     if (isNative) {
       redirectUrl = 'chatpilot://auth';
+    } else if (returnTo) {
+      redirectUrl = `${window.location.origin}${window.location.pathname}?return_to=${encodeURIComponent(returnTo)}`;
     }
 
     try {
@@ -728,70 +666,9 @@ export const AuthView: React.FC<AuthViewProps> = ({
           callbackUrl: 'https://bxtqwqarxddrnkshwezg.supabase.co/auth/v1/callback'
         });
       }
-      setIsCompletingSignIn(false);
       setSocialLoading(null);
     }
   };
-
-  if (redirectingToApp) {
-    const isAndroidBrowser = typeof navigator !== 'undefined' && /Android/i.test(navigator.userAgent);
-    const intentUrl = redirectingToApp.startsWith('chatpilot://')
-      ? `intent://${redirectingToApp.replace(/^chatpilot:\/\//, '')}#Intent;scheme=chatpilot;package=com.chatpilot.ai.debug;end`
-      : redirectingToApp;
-    const primaryHref = isAndroidBrowser ? intentUrl : redirectingToApp;
-
-    return (
-      <div className="min-h-screen w-full bg-[#fbf7f2] flex items-center justify-center p-4 font-sans">
-        <div className="bg-white border border-[#c6c6cb] rounded-3xl max-w-sm w-full p-7 text-center space-y-5 shadow-2xl">
-          <div className="w-14 h-14 rounded-2xl bg-emerald-100 text-emerald-600 flex items-center justify-center mx-auto">
-            <CheckCircle2 className="w-8 h-8" />
-          </div>
-          <div className="space-y-1.5">
-            <h2 className="font-serif text-xl font-bold text-[#1b1c1a]">
-              Sign-In Complete
-            </h2>
-            <p className="text-xs text-[#46464b] leading-relaxed">
-              Tap below to return to the ChatPilot Android app with your signed-in session.
-            </p>
-          </div>
-          <div className="space-y-2.5">
-            <a
-              href={primaryHref}
-              className="block w-full py-3.5 px-4 rounded-xl bg-[#1b1c1a] hover:bg-[#2c2d2a] text-white font-serif text-sm font-bold shadow-md transition"
-            >
-              Open ChatPilot App
-            </a>
-            {isAndroidBrowser && (
-              <a
-                href={redirectingToApp}
-                className="block w-full py-2.5 px-4 rounded-xl border border-[#c6c6cb] text-[#46464b] hover:bg-[#f5f3f0] font-sans text-xs font-semibold transition"
-              >
-                Use Direct Deep Link (chatpilot://)
-              </a>
-            )}
-          </div>
-        </div>
-      </div>
-    );
-  }
-
-  if (isCompletingSignIn) {
-    return (
-      <div className="min-h-screen w-full bg-[#fbf7f2] flex items-center justify-center p-4 font-sans">
-        <div className="bg-white border border-[#c6c6cb] rounded-3xl max-w-sm w-full p-7 text-center space-y-4 shadow-2xl">
-          <div className="w-12 h-12 rounded-2xl bg-[#f3d9c3]/50 text-[#ac3400] flex items-center justify-center mx-auto">
-            <div className="w-6 h-6 border-2 border-[#ac3400] border-t-transparent rounded-full animate-spin" />
-          </div>
-          <div className="space-y-1.5">
-            <h2 className="font-serif text-xl font-bold text-[#1b1c1a]">Completing sign-in...</h2>
-            <p className="text-xs text-[#46464b] leading-relaxed">
-              Verifying your session and preparing to return you to the ChatPilot app.
-            </p>
-          </div>
-        </div>
-      </div>
-    );
-  }
 
   if (isNative && !showDirectLogin) {
     return (
@@ -823,27 +700,24 @@ export const AuthView: React.FC<AuthViewProps> = ({
         {/* ==================== LEFT HERO PANEL ==================== */}
         <div className="lg:col-span-6 p-8 md:p-12 flex flex-col justify-between relative border-b lg:border-b-0 lg:border-r border-[#ede5dc]/60">
           {/* Brand Header */}
-          <div className="flex items-center justify-between gap-3">
-            <div className="flex items-center gap-3">
-              <div className="w-10 h-10 rounded-2xl bg-[#1b1c1a] text-[#f8a88b] flex items-center justify-center shadow-md shadow-[#1b1c1a]/10">
-                <svg className="w-6 h-6" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                  <rect width="18" height="14" x="3" y="6" rx="3" />
-                  <path d="M12 2v4" />
-                  <circle cx="8.5" cy="12.5" r="1.5" fill="currentColor" />
-                  <circle cx="15.5" cy="12.5" r="1.5" fill="currentColor" />
-                  <path d="M9 16h6" />
-                </svg>
-              </div>
-              <div>
-                <h1 className="font-serif text-xl font-bold tracking-tight text-[#1b1c1a] leading-tight">
-                  ChatPilot AI
-                </h1>
-                <p className="text-[11px] text-[#76777c] font-sans">
-                  Personal AI Companion
-                </p>
-              </div>
+          <div className="flex items-center gap-3">
+            <div className="w-10 h-10 rounded-2xl bg-[#1b1c1a] text-[#f8a88b] flex items-center justify-center shadow-md shadow-[#1b1c1a]/10">
+              <svg className="w-6 h-6" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                <rect width="18" height="14" x="3" y="6" rx="3" />
+                <path d="M12 2v4" />
+                <circle cx="8.5" cy="12.5" r="1.5" fill="currentColor" />
+                <circle cx="15.5" cy="12.5" r="1.5" fill="currentColor" />
+                <path d="M9 16h6" />
+              </svg>
             </div>
-            <DownloadAppButton onClick={() => setIsDownloadOpen(true)} label="Get App" />
+            <div>
+              <h1 className="font-serif text-xl font-bold tracking-tight text-[#1b1c1a] leading-tight">
+                ChatPilot AI
+              </h1>
+              <p className="text-[11px] text-[#76777c] font-sans">
+                Personal AI Companion
+              </p>
+            </div>
           </div>
 
           {/* Center 3D Cute Robot Character with Floating Icons */}
@@ -1608,8 +1482,26 @@ export const AuthView: React.FC<AuthViewProps> = ({
         </div>
       )}
 
-      <DownloadAppModal isOpen={isDownloadOpen} onClose={() => setIsDownloadOpen(false)} />
-
+      {/* Redirecting to Native Mobile App Banner */}
+      {redirectingToApp && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs p-4 animate-in fade-in duration-200">
+          <div className="bg-white border border-[#c6c6cb] rounded-3xl max-w-sm w-full p-6 text-center space-y-4 shadow-2xl animate-in zoom-in-95 duration-200">
+            <div className="w-14 h-14 rounded-2xl bg-emerald-100 text-emerald-600 flex items-center justify-center mx-auto">
+              <CheckCircle2 className="w-8 h-8" />
+            </div>
+            <h3 className="font-serif text-xl font-bold text-[#1b1c1a]">Sign-In Verified!</h3>
+            <p className="text-xs text-[#46464b] leading-relaxed">
+              Your credentials are authenticated. Returning to your ChatPilot AI mobile application...
+            </p>
+            <a
+              href={redirectingToApp}
+              className="block w-full py-3 px-4 rounded-xl bg-[#1b1c1a] hover:bg-[#2c2d2a] text-white font-serif text-sm font-bold shadow-md transition"
+            >
+              Open ChatPilot AI App
+            </a>
+          </div>
+        </div>
+      )}
     </div>
   );
 };
