@@ -43,7 +43,11 @@ export async function fetchApi<T = any>(endpoint: string, options: RequestInit =
     let detailMsg = errorText;
     try {
       const parsed = JSON.parse(errorText);
-      if (parsed.detail) detailMsg = parsed.detail;
+      if (parsed.detail) {
+        detailMsg = typeof parsed.detail === 'string'
+          ? parsed.detail
+          : (parsed.detail.message || JSON.stringify(parsed.detail));
+      }
     } catch {}
     
     // Check for single active device session revocation
@@ -132,6 +136,8 @@ export const api = {
   // Memory & Style
   getMemory: (contactId?: string) => fetchApi(`/memory${contactId ? `?contact_id=${contactId}` : ''}`),
   createMemory: (data: any) => fetchApi('/memory', { method: 'POST', body: JSON.stringify(data) }),
+  updateMemory: (id: string, data: { memory_key?: string; memory_value?: string; confidence?: number }) =>
+    fetchApi(`/memory/${id}`, { method: 'PUT', body: JSON.stringify(data) }),
   deleteMemory: (id: string) => fetchApi(`/memory/${id}`, { method: 'DELETE' }),
   getWritingStyle: (contactId: string) => fetchApi(`/memory/style/${contactId}`),
 

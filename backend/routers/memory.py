@@ -15,6 +15,12 @@ class MemoryCreate(BaseModel):
     confidence: Optional[float] = 1.0
 
 
+class MemoryUpdate(BaseModel):
+    memory_key: Optional[str] = None
+    memory_value: Optional[str] = None
+    confidence: Optional[float] = None
+
+
 def _verify_contact_owned(db: Client, contact_id: str, owner_id: str) -> None:
     res = (
         db.table("contacts")
@@ -76,6 +82,56 @@ async def create_memory(
     if not res.data:
         raise HTTPException(status_code=400, detail="Failed to save memory")
     return res.data[0]
+
+@router.put("/{memory_id}")
+async def update_memory(
+    memory_id: str,
+    data: MemoryUpdate,
+    current_user: AuthenticatedUser = Depends(get_current_user),
+    db: Client = Depends(get_user_supabase),
+):
+    cur = (
+        db.table("contact_memory")
+        .select("*")
+        .eq("id", memory_id)
+        .eq("owner_id", current_user.id)
+        .execute()
+    )
+    if not cur.data:
+        raise HTTPException(status_code=404, detail="Memory not found")
+
+    update_data = {}
+    if data.memory_key is not None:
+        key = data.memory_key.strip()
+        if not key:
+            raise HTTPException(status_code=422, detail="memory_key cannot be empty")
+        update_data["memory_key"] = key
+
+    if data.memory_value is not None:
+        val = data.memory_value.strip()
+        if not val:
+            raise HTTPException(status_code=422, detail="memory_value cannot be empty")
+        update_data["memory_value"] = val
+
+    if data.confidence is not None:
+        if data.confidence < 0.0 or data.confidence > 1.0:
+            raise HTTPException(status_code=422, detail="confidence must be between 0.0 and 1.0")
+        update_data["confidence"] = data.confidence
+
+    if not update_data:
+        return cur.data[0]
+
+    res = (
+        db.table("contact_memory")
+        .update(update_data)
+        .eq("id", memory_id)
+        .eq("owner_id", current_user.id)
+        .execute()
+    )
+    if not res.data:
+        raise HTTPException(status_code=404, detail="Memory not found")
+    return res.data[0]
+
 
 @router.delete("/{memory_id}")
 async def delete_memory(
