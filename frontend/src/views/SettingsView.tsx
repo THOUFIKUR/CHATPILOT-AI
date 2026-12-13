@@ -12,9 +12,12 @@ import {
   User,
   Key,
   LogOut,
-  Monitor
+  Monitor,
+  PlayCircle,
+  Globe
 } from 'lucide-react';
-import { api, API_BASE } from '../lib/api';
+import { api, API_BASE, fetchApi } from '../lib/api';
+import { TutorialVideoModal } from '../components/TutorialVideoModal';
 import {
   supabase,
   getDeviceIdentifier,
@@ -27,14 +30,40 @@ import {
 interface SettingsViewProps {
   user?: ChatPilotUser | null;
   onLogout?: () => void;
+  onReplayTutorial?: () => void;
 }
 
-export const SettingsView: React.FC<SettingsViewProps> = ({ user, onLogout }) => {
+const COMMON_TIMEZONES = [
+  'Asia/Kolkata',
+  'UTC',
+  'America/New_York',
+  'America/Chicago',
+  'America/Los_Angeles',
+  'Europe/London',
+  'Europe/Paris',
+  'Asia/Dubai',
+  'Asia/Riyadh',
+  'Asia/Singapore',
+  'Asia/Tokyo',
+  'Australia/Sydney',
+];
+
+export const SettingsView: React.FC<SettingsViewProps> = ({ user, onLogout, onReplayTutorial }) => {
   const [activeTab, setActiveTab] = useState<'general' | 'account' | 'companion'>('general');
   const [autoReply, setAutoReply] = useState(false);
   const [replyDelay, setReplyDelay] = useState(2);
   const [language, setLanguage] = useState('Tanglish / English');
   const [accountSafetyStatus, setAccountSafetyStatus] = useState('nominal');
+  const [timezone, setTimezone] = useState<string>(() => {
+    try {
+      return Intl.DateTimeFormat().resolvedOptions().timeZone || 'Asia/Kolkata';
+    } catch {
+      return 'Asia/Kolkata';
+    }
+  });
+  const [rawSettings, setRawSettings] = useState<Record<string, any>>({});
+  const [showTutorialModal, setShowTutorialModal] = useState(false);
+  const [timezoneSaving, setTimezoneSaving] = useState(false);
   const [saved, setSaved] = useState(false);
   const [activeDevice, setActiveDevice] = useState<any>(null);
   const [androidDiag, setAndroidDiag] = useState<any>(null);
@@ -153,10 +182,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ user, onLogout }) =>
     try {
       const s = await api.getSettings();
       if (s) {
+        setRawSettings(s);
         if (s.auto_reply !== undefined) setAutoReply(s.auto_reply);
         if (s.reply_delay_seconds !== undefined) setReplyDelay(s.reply_delay_seconds);
         if (s.default_language) setLanguage(s.default_language);
         if (s.account_safety_status) setAccountSafetyStatus(s.account_safety_status);
+        if (s.timezone) setTimezone(s.timezone);
       }
       const st = await api.getAutoReplyStatus();
       if (st && typeof st.auto_reply_enabled === 'boolean') {
@@ -187,16 +218,77 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ user, onLogout }) =>
   const handleSaveDelay = async (val: number) => {
     setReplyDelay(val);
     try {
-      await api.updateSettings({
+      const nextSettings = {
+        ...rawSettings,
         auto_reply: autoReply,
         reply_delay_seconds: val,
         default_language: language,
-        account_safety_status: accountSafetyStatus
-      });
+        account_safety_status: accountSafetyStatus,
+        timezone,
+      };
+      setRawSettings(nextSettings);
+      await api.updateSettings(nextSettings);
       setSaved(true);
       setTimeout(() => setSaved(false), 2000);
     } catch (e) {
       console.error(e);
+    }
+  };
+
+  const handleSaveTimezone = async (nextTz: string) => {
+    setTimezone(nextTz);
+    setTimezoneSaving(true);
+    try {
+      const nextSettings = {
+        ...rawSettings,
+        auto_reply: autoReply,
+        reply_delay_seconds: replyDelay,
+        default_language: language,
+        account_safety_status: accountSafetyStatus,
+        timezone: nextTz,
+      };
+      setRawSettings(nextSettings);
+      await api.updateSettings(nextSettings);
+      // Sync with billing subscription timezone if endpoint is available
+      await fetchApi('/billing/timezone', {
+        method: 'POST',
+        body: JSON.stringify({ timezone: nextTz }),
+      }).catch(() => {});
+      setSaved(true);
+      setTimeout(() => setSaved(false), 2000);
+    } catch (e) {
+      console.error(e);
+    } finally {
+      setTimezoneSaving(false);
+    }
+  };
+
+  const handleOpenTutorial = () => {
+    if (onReplayTutorial) {
+      onReplayTutorial();
+    } else {
+      setShowTutorialModal(true);
+    }
+  };
+
+  const handleTutorialCompleted = async () => {
+    try {
+      const nextSettings = {
+        ...rawSettings,
+        auto_reply: autoReply,
+        reply_delay_seconds: replyDelay,
+        default_language: language,
+        account_safety_status: accountSafetyStatus,
+        timezone,
+        tutorial_completed: true,
+        tutorial_completed_at: new Date().toISOString(),
+      };
+      setRawSettings(nextSettings);
+      await api.updateSettings(nextSettings);
+    } catch (e) {
+      console.error('Failed to persist tutorial completion:', e);
+    } finally {
+      setShowTutorialModal(false);
     }
   };
 
@@ -362,6 +454,58 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ user, onLogout }) =>
                 </p>
               </div>
 
+              {/* Daily Quota Reset Timezone & Onboarding Replay */}
+              <div className="bg-white border border-[#c6c6cb]/60 rounded-2xl p-5 shadow-2xs space-y-4">
+                <div className="flex items-center justify-between pb-2 border-b border-[#c6c6cb]/40">
+                  <div className="flex items-center gap-2">
+                    <Globe className="w-4 h-4 text-[#ac3400]" />
+                    <div>
+                      <h3 className="font-serif font-bold text-base text-[#1b1c1a]">Quota Reset Timezone</h3>
+                      <p className="font-serif text-xs text-[#46464b]">Daily free-tier reply quota resets at midnight in this timezone</p>
+                    </div>
+                  </div>
+                  {timezoneSaving && (
+                    <span className="font-mono text-[10px] font-bold text-[#ac3400]">SAVING...</span>
+                  )}
+                </div>
+
+                <div>
+                  <label htmlFor="quota-timezone-select" className="font-mono text-[10px] font-bold uppercase text-[#46464b] block mb-1.5">
+                    Active Timezone
+                  </label>
+                  <select
+                    id="quota-timezone-select"
+                    value={timezone}
+                    onChange={(e) => handleSaveTimezone(e.target.value)}
+                    className="w-full px-3 py-2.5 bg-[#fbf9f6] border border-[#c6c6cb] rounded-xl font-mono text-xs text-[#1b1c1a] focus:outline-none focus:border-[#ac3400]"
+                  >
+                    {!COMMON_TIMEZONES.includes(timezone) && (
+                      <option value={timezone}>{timezone} (Detected)</option>
+                    )}
+                    {COMMON_TIMEZONES.map((tz) => (
+                      <option key={tz} value={tz}>
+                        {tz}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div className="pt-2 border-t border-[#c6c6cb]/40 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div>
+                    <h4 className="font-serif font-bold text-sm text-[#1b1c1a]">Onboarding Walkthrough</h4>
+                    <p className="font-serif text-xs text-[#46464b]">Watch the 9-scene ChatPilot AI getting started tour again</p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={handleOpenTutorial}
+                    className="px-4 py-2 bg-[#1b1c1a] hover:bg-[#323330] text-white rounded-xl font-mono text-xs font-bold uppercase flex items-center justify-center gap-2 transition active:scale-95 shrink-0"
+                  >
+                    <PlayCircle className="w-4 h-4 text-[#ffb59d]" />
+                    <span>Replay Tutorial</span>
+                  </button>
+                </div>
+              </div>
+
               {/* Cap Removal & Safety Status */}
               <div className="bg-white border border-[#c6c6cb]/60 rounded-2xl p-5 shadow-2xs space-y-2.5 font-mono text-xs">
                 <div className="flex justify-between py-1 border-b border-[#c6c6cb]/20 font-bold">
@@ -493,13 +637,23 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ user, onLogout }) =>
                   </div>
                 </div>
 
-                <button
-                  onClick={handleSignOut}
-                  className="w-full mt-2 py-2.5 bg-[#efeeeb] hover:bg-[#ffdad6] hover:text-[#93000a] text-[#1b1c1a] rounded-xl font-mono text-xs font-bold uppercase transition flex items-center justify-center gap-2"
-                >
-                  <LogOut className="w-4 h-4" />
-                  <span>Sign Out of ChatPilot AI</span>
-                </button>
+                <div className="flex flex-col sm:flex-row gap-2 mt-2">
+                  <button
+                    type="button"
+                    onClick={handleOpenTutorial}
+                    className="flex-1 py-2.5 bg-[#1b1c1a] hover:bg-[#323330] text-white rounded-xl font-mono text-xs font-bold uppercase transition flex items-center justify-center gap-2"
+                  >
+                    <PlayCircle className="w-4 h-4 text-[#ffb59d]" />
+                    <span>Replay Tutorial</span>
+                  </button>
+                  <button
+                    onClick={handleSignOut}
+                    className="flex-1 py-2.5 bg-[#efeeeb] hover:bg-[#ffdad6] hover:text-[#93000a] text-[#1b1c1a] rounded-xl font-mono text-xs font-bold uppercase transition flex items-center justify-center gap-2"
+                  >
+                    <LogOut className="w-4 h-4" />
+                    <span>Sign Out of ChatPilot AI</span>
+                  </button>
+                </div>
               </div>
 
               {/* Change Password Form */}
@@ -756,6 +910,16 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ user, onLogout }) =>
           </div>
         </div>
       </div>
+
+      {!onReplayTutorial && (
+        <TutorialVideoModal
+          isOpen={showTutorialModal}
+          mode="modal"
+          onComplete={handleTutorialCompleted}
+          onSkip={handleTutorialCompleted}
+          onClose={() => setShowTutorialModal(false)}
+        />
+      )}
     </div>
   );
 };
