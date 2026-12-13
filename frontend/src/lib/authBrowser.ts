@@ -5,8 +5,11 @@ export interface AuthTokens {
   refreshToken?: string;
   user?: any;
   code?: string;
+  type?: string;
   error?: string;
 }
+
+const DEFAULT_AUTH_WEB_URL = 'https://chatpilot-ai-gamma.vercel.app';
 
 /**
  * Checks whether the application is running in a native wrapper (Android / Tauri).
@@ -25,6 +28,8 @@ export function isNativeApp(): boolean {
 
 /**
  * Resolves the URL of the hosted authentication website.
+ * Never returns http://localhost:5173 in production native builds;
+ * defaults to https://chatpilot-ai-gamma.vercel.app unless VITE_AUTH_WEB_URL is set.
  */
 export function getAuthWebUrl(): string {
   // 1. Explicitly configured web auth URL in environment
@@ -32,27 +37,32 @@ export function getAuthWebUrl(): string {
     return import.meta.env.VITE_AUTH_WEB_URL;
   }
 
-  // 2. If running on a web origin that is NOT tauri:// or file:// or localhost inside WebView
+  // 2. If running on a web origin (not inside a native WebView / Tauri / file://)
   if (
     typeof window !== 'undefined' &&
     window.location &&
-    (window.location.protocol === 'https:' || (window.location.protocol === 'http:' && !isNativeApp()))
+    !isNativeApp() &&
+    (window.location.protocol === 'https:' || window.location.protocol === 'http:')
   ) {
     return window.location.origin;
   }
 
-  // 3. Fallback: use local dev server via ADB reverse (tcp:5173), or current origin
-  return "http://localhost:5173";
+  // 3. Default production web auth relay URL for native builds
+  return DEFAULT_AUTH_WEB_URL;
 }
 
 /**
  * Launches the device's default system browser (Chrome, Edge, etc.)
  * navigating to the hosted ChatPilot AI authentication page.
  */
-export function openAuthInSystemBrowser(hostedAuthUrl?: string): void {
+export function openAuthInSystemBrowser(
+  hostedAuthUrl?: string,
+  provider?: 'google' | 'github'
+): void {
   const baseUrl = hostedAuthUrl || getAuthWebUrl();
   const sep = baseUrl.includes('?') ? '&' : '?';
-  const targetUrl = `${baseUrl}${sep}return_to=chatpilot://auth&source=app`;
+  const providerParam = provider ? `&provider=${encodeURIComponent(provider)}` : '';
+  const targetUrl = `${baseUrl}${sep}return_to=chatpilot://auth&source=app${providerParam}`;
 
   console.log('[AuthBrowser] Opening system browser to:', targetUrl);
 
@@ -87,31 +97,50 @@ export function parseAuthCallbackUrl(url: string): AuthTokens {
     const hashIndex = url.indexOf('#');
     const queryIndex = url.indexOf('?');
 
-    let params: URLSearchParams;
-    if (hashIndex !== -1) {
-      params = new URLSearchParams(url.substring(hashIndex + 1));
-    } else if (queryIndex !== -1) {
-      params = new URLSearchParams(url.substring(queryIndex + 1));
-    } else {
-      params = new URLSearchParams();
-    }
+    const queryStr =
+      queryIndex !== -1
+        ? url.substring(queryIndex + 1, hashIndex !== -1 && hashIndex > queryIndex ? hashIndex : undefined)
+        : '';
+    const hashStr = hashIndex !== -1 ? url.substring(hashIndex + 1) : '';
 
-    const accessToken = params.get('access_token') || params.get('token') || undefined;
-    const refreshToken = params.get('refresh_token') || undefined;
-    const code = params.get('code') || undefined;
-    const error = params.get('error_description') || params.get('error') || undefined;
+    const queryParams = new URLSearchParams(queryStr);
+    const hashParams = new URLSearchParams(hashStr);
+    const getParam = (key: string): string | undefined =>
+      hashParams.get(key) || queryParams.get(key) || undefined;
+
+    const accessToken = getParam('access_token') || getParam('token');
+    const refreshToken = getParam('refresh_token');
+    const code = getParam('code');
+    const type = getParam('type');
+    const error = getParam('error_description') || getParam('error');
 
     let user: any = undefined;
-    const userStr = params.get('user');
+    const userStr = getParam('user');
     if (userStr) {
       try {
         user = JSON.parse(decodeURIComponent(userStr));
       } catch {}
     }
 
-    return { accessToken, refreshToken, user, code, error };
+    return { accessToken, refreshToken, user, code, type, error };
   } catch (e: any) {
     return { error: e.message || 'Invalid callback URL' };
+  }
+}
+
+function dispatchAuthError(error: string): void {
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent('chatpilot:auth_error', { detail: { error } }));
+  }
+}
+
+function dispatchAuthRecovery(accessToken: string, refreshToken?: string): void {
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(
+      new CustomEvent('chatpilot:auth_recovery', {
+        detail: { accessToken, refreshToken, token: accessToken, type: 'recovery' },
+      })
+    );
   }
 }
 
@@ -126,10 +155,44 @@ export async function exchangeAndRestoreSession(
 
   if (tokens.error) {
     console.error('[AuthBrowser] Callback error:', tokens.error);
+    dispatchAuthError(tokens.error);
     return false;
   }
 
   try {
+    // Recovery flow (chatpilot://auth#type=recovery&access_token=... or ?code=...&type=recovery)
+    if (tokens.type === 'recovery') {
+      if (tokens.accessToken) {
+        if (tokens.refreshToken) {
+          try {
+            await supabase.auth.setSession({
+              access_token: tokens.accessToken,
+              refresh_token: tokens.refreshToken,
+            });
+          } catch (e) {
+            console.warn('[AuthBrowser] Recovery setSession note:', e);
+          }
+        }
+        dispatchAuthRecovery(tokens.accessToken, tokens.refreshToken);
+        return true;
+      }
+
+      if (tokens.code) {
+        const { data, error } = await supabase.auth.exchangeCodeForSession(tokens.code);
+        if (error) {
+          console.error('[AuthBrowser] Recovery PKCE exchange error:', error);
+          dispatchAuthError(error.message || 'Password recovery link is invalid or expired.');
+          return false;
+        }
+        if (data?.session?.access_token) {
+          dispatchAuthRecovery(data.session.access_token, data.session.refresh_token);
+          return true;
+        }
+        dispatchAuthError('Password recovery link is invalid or expired.');
+        return false;
+      }
+    }
+
     // A: Implicit token payload
     if (tokens.accessToken) {
       const { data, error } = await supabase.auth.setSession({
@@ -159,6 +222,9 @@ export async function exchangeAndRestoreSession(
         onAuthenticated(formattedUser);
         return true;
       }
+
+      dispatchAuthError(error?.message || 'Session expired or invalid. Please sign in again.');
+      return false;
     }
 
     // B: PKCE authorization code exchange
@@ -166,6 +232,7 @@ export async function exchangeAndRestoreSession(
       const { data, error } = await supabase.auth.exchangeCodeForSession(tokens.code);
       if (error) {
         console.error('[AuthBrowser] PKCE exchangeCodeForSession error:', error);
+        dispatchAuthError(error.message || 'Authentication code expired or invalid.');
         return false;
       }
 
@@ -182,8 +249,9 @@ export async function exchangeAndRestoreSession(
         return true;
       }
     }
-  } catch (e) {
+  } catch (e: any) {
     console.error('[AuthBrowser] Session restoration failed:', e);
+    dispatchAuthError(e?.message || 'Session restoration failed.');
   }
 
   return false;
@@ -217,11 +285,23 @@ export function initDeepLinkListener(onAuthenticated: (user: any) => void): () =
     }
   }
 
-  // Also check window.location for hash/query tokens if opened via web redirect
+  // Also check window.location for hash/query tokens or errors if opened via web redirect (not bouncing to native)
   if (typeof window !== 'undefined' && window.location) {
     const hash = window.location.hash;
     const search = window.location.search;
-    if (hash.includes('access_token=') || search.includes('code=')) {
+    const searchParams = new URLSearchParams(search);
+    const returnTo = searchParams.get('return_to') || sessionStorage.getItem('chatpilot_return_to');
+    const isBouncing = Boolean(returnTo && returnTo.startsWith('chatpilot://'));
+
+    if (
+      !isBouncing &&
+      (hash.includes('access_token=') ||
+        search.includes('code=') ||
+        hash.includes('error=') ||
+        search.includes('error=') ||
+        hash.includes('type=recovery') ||
+        search.includes('type=recovery'))
+    ) {
       const fullUrl = window.location.href;
       exchangeAndRestoreSession(fullUrl, onAuthenticated);
     }

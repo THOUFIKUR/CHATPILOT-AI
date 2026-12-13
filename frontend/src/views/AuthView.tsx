@@ -17,7 +17,8 @@ import {
   Layers,
   LayoutGrid,
   KeyRound,
-  Check
+  Check,
+  Send
 } from 'lucide-react';
 import { api } from '../lib/api';
 import {
@@ -28,20 +29,49 @@ import {
   type ChatPilotUser,
 } from '../lib/supabase';
 import { MobileWelcomeView } from './MobileWelcomeView';
-import { isNativeApp, openAuthInSystemBrowser } from '../lib/authBrowser';
+import { getAuthWebUrl, isNativeApp, openAuthInSystemBrowser } from '../lib/authBrowser';
 
 interface AuthViewProps {
   onAuthenticated: (user: ChatPilotUser, options?: { alreadyPaired?: boolean }) => void;
   initialRevocationMessage?: string | null;
 }
 
+function formatFriendlyAuthError(rawMsg: string): { message: string; isUnverified: boolean } {
+  const lower = rawMsg.toLowerCase();
+  if (lower.includes('email not confirmed') || lower.includes('unverified') || lower.includes('confirm your email')) {
+    return {
+      message: 'Your email address is not verified yet. Please check your inbox or resend the verification email.',
+      isUnverified: true,
+    };
+  }
+  if (lower.includes('access_denied') || lower.includes('cancel') || lower.includes('user denied')) {
+    return {
+      message: 'Sign-in was cancelled. You can try again whenever you are ready.',
+      isUnverified: false,
+    };
+  }
+  if (lower.includes('expired') || lower.includes('invalid_grant') || lower.includes('otp_expired')) {
+    return {
+      message: 'Your authentication link or session has expired. Please request a new one.',
+      isUnverified: false,
+    };
+  }
+  if (lower.includes('invalid login credentials') || lower.includes('invalid credentials')) {
+    return {
+      message: 'Invalid email or password. Please verify your credentials.',
+      isUnverified: false,
+    };
+  }
+  return { message: rawMsg, isUnverified: false };
+}
+
 export const AuthView: React.FC<AuthViewProps> = ({
   onAuthenticated,
   initialRevocationMessage
 }) => {
-  const [mode, setMode] = useState<'login' | 'register' | 'forgot' | 'link-sent' | 'create-new-password' | 'recovery-success'>('login');
+  const [mode, setMode] = useState<'login' | 'register' | 'forgot' | 'link-sent' | 'create-new-password' | 'recovery-success' | 'verify-email'>('login');
 
-  // Fields
+  // Fields (never stored in plaintext)
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
@@ -54,13 +84,19 @@ export const AuthView: React.FC<AuthViewProps> = ({
   const [newPassword, setNewPassword] = useState('');
   const [confirmNewPassword, setConfirmNewPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
+  const [showConfirmPassword, setShowConfirmPassword] = useState(false);
+  const [showNewPassword, setShowNewPassword] = useState(false);
+  const [showConfirmNewPassword, setShowConfirmNewPassword] = useState(false);
   const [recoveryToken, setRecoveryToken] = useState<string | null>(null);
 
   // States
   const [loading, setLoading] = useState(false);
+  const [resendVerificationLoading, setResendVerificationLoading] = useState(false);
+  const [needsEmailVerification, setNeedsEmailVerification] = useState(false);
   const [socialLoading, setSocialLoading] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(initialRevocationMessage || null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
+  const autoOAuthTriggeredRef = useRef(false);
 
   // Native Mobile Welcome & Browser Auth State
   const [isNative] = useState(() => isNativeApp());
@@ -98,6 +134,23 @@ export const AuthView: React.FC<AuthViewProps> = ({
     const params = new URLSearchParams(window.location.search);
     const returnTo = params.get('return_to') || sessionStorage.getItem('chatpilot_return_to');
     const hash = window.location.hash;
+    const hashParams = new URLSearchParams(hash.startsWith('#') ? hash.substring(1) : hash);
+
+    const urlError = hashParams.get('error_description') || hashParams.get('error') || params.get('error_description') || params.get('error');
+    if (urlError) {
+      if (returnTo && returnTo.startsWith('chatpilot://')) {
+        sessionStorage.removeItem('chatpilot_return_to');
+        const errorTarget = `${returnTo}#error=${encodeURIComponent(urlError)}`;
+        setRedirectingToApp(errorTarget);
+        setTimeout(() => {
+          window.location.href = errorTarget;
+        }, 300);
+        return;
+      }
+      const formatted = formatFriendlyAuthError(urlError);
+      setError(formatted.message);
+      setNeedsEmailVerification(formatted.isUnverified);
+    }
 
     if (returnTo && returnTo.startsWith('chatpilot://')) {
       if (hash && (hash.includes('access_token=') || hash.includes('refresh_token='))) {
@@ -110,17 +163,54 @@ export const AuthView: React.FC<AuthViewProps> = ({
         }, 300);
         return;
       }
+
+      // If opened from native app with ?provider=google|github, automatically initiate OAuth
+      const requestedProvider = params.get('provider');
+      if (
+        (requestedProvider === 'google' || requestedProvider === 'github') &&
+        !urlError &&
+        !autoOAuthTriggeredRef.current
+      ) {
+        autoOAuthTriggeredRef.current = true;
+        handleSocialLogin(requestedProvider);
+      }
     }
 
     // 1. Detect returning from Supabase password reset link (via URL hash)
     if (hash && (hash.includes('type=recovery') || (hash.includes('access_token=') && hash.includes('type=recovery')))) {
-      const urlParams = new URLSearchParams(hash.replace('#', ''));
-      const token = urlParams.get('access_token');
+      const token = hashParams.get('access_token');
       if (token) {
         setRecoveryToken(token);
         setMode('create-new-password');
       }
     }
+
+    const handleAuthErrorEvent = (e: Event) => {
+      const detail = (e as CustomEvent)?.detail;
+      const rawError = detail?.error || 'Authentication failed. Please try again.';
+      const formatted = formatFriendlyAuthError(rawError);
+      setIsWaitingForCallback(false);
+      setSocialLoading(null);
+      setError(formatted.message);
+      setNeedsEmailVerification(formatted.isUnverified);
+    };
+
+    const handleAuthRecoveryEvent = (e: Event) => {
+      const detail = (e as CustomEvent)?.detail;
+      const token = detail?.accessToken || detail?.token || null;
+      if (token) {
+        setRecoveryToken(token);
+      }
+      setIsWaitingForCallback(false);
+      setError(null);
+      setSuccessMsg(null);
+      setNewPassword('');
+      setConfirmNewPassword('');
+      setMode('create-new-password');
+    };
+
+    window.addEventListener('chatpilot:auth_error', handleAuthErrorEvent);
+    window.addEventListener('chatpilot:auth_recovery', handleAuthRecoveryEvent);
 
     // 2. Listen for Supabase PASSWORD_RECOVERY event
     const { data: { subscription } } = supabase.auth.onAuthStateChange((event, session) => {
@@ -128,6 +218,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
         if (session?.access_token) {
           setRecoveryToken(session.access_token);
         }
+        setError(null);
         setMode('create-new-password');
       } else if (event === 'SIGNED_IN' && session) {
         // If logged in on hosted web with return_to, bounce to app
@@ -144,6 +235,8 @@ export const AuthView: React.FC<AuthViewProps> = ({
     });
 
     return () => {
+      window.removeEventListener('chatpilot:auth_error', handleAuthErrorEvent);
+      window.removeEventListener('chatpilot:auth_recovery', handleAuthRecoveryEvent);
       subscription.unsubscribe();
     };
   }, []);
@@ -201,6 +294,8 @@ export const AuthView: React.FC<AuthViewProps> = ({
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
+    setSuccessMsg(null);
+    setNeedsEmailVerification(false);
     setLoading(true);
 
     try {
@@ -223,6 +318,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
       }
 
       if (res.status === 'success') {
+        setPassword('');
         await syncSessionAndAuthenticate(
           res.user,
           res.session?.access_token || '',
@@ -241,6 +337,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
         });
         if (supaErr) throw supaErr;
         if (supaData?.user && supaData?.session) {
+          setPassword('');
           const directUser = formatSupabaseUser(supaData.user);
           await syncSessionAndAuthenticate(
             directUser,
@@ -252,7 +349,9 @@ export const AuthView: React.FC<AuthViewProps> = ({
           return;
         }
       } catch (directErr: any) {
-        setError(directErr.message || err.message || 'Login failed. Please verify your credentials.');
+        const formatted = formatFriendlyAuthError(directErr?.message || err?.message || 'Login failed. Please verify your credentials.');
+        setError(formatted.message);
+        setNeedsEmailVerification(formatted.isUnverified);
       }
     } finally {
       setLoading(false);
@@ -292,6 +391,13 @@ export const AuthView: React.FC<AuthViewProps> = ({
   const handleRegister = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
+    setSuccessMsg(null);
+    setNeedsEmailVerification(false);
+
+    if (password.length < 6) {
+      setError('Password must be at least 6 characters long.');
+      return;
+    }
 
     if (password !== confirmPassword) {
       setError('Passwords do not match');
@@ -318,53 +424,123 @@ export const AuthView: React.FC<AuthViewProps> = ({
 
         // If /register didn't return an active session token, sign in immediately so requests are authenticated
         if (!accessToken) {
-          const loginRes = await api.login({
-            email,
-            password,
-            device_name: device.name,
-            device_type: device.type,
-            device_identifier: device.id,
-          });
-          if (loginRes.status === 'success') {
-            accessToken = loginRes.session?.access_token || '';
-            refreshToken = loginRes.session?.refresh_token || '';
-            companionToken = loginRes.companion_token || loginRes.device_token || companionToken;
-            resolvedUser = loginRes.user || resolvedUser;
+          try {
+            const loginRes = await api.login({
+              email,
+              password,
+              device_name: device.name,
+              device_type: device.type,
+              device_identifier: device.id,
+            });
+            if (loginRes.status === 'success') {
+              accessToken = loginRes.session?.access_token || '';
+              refreshToken = loginRes.session?.refresh_token || '';
+              companionToken = loginRes.companion_token || loginRes.device_token || companionToken;
+              resolvedUser = loginRes.user || resolvedUser;
+            }
+          } catch (loginErr: any) {
+            const formatted = formatFriendlyAuthError(loginErr?.message || '');
+            if (formatted.isUnverified) {
+              setPassword('');
+              setConfirmPassword('');
+              setResendCooldown(60);
+              setMode('verify-email');
+              return;
+            }
           }
         }
 
-        await syncSessionAndAuthenticate(
-          resolvedUser,
-          accessToken,
-          refreshToken,
-          companionToken,
-          true
-        );
+        if (accessToken) {
+          setPassword('');
+          setConfirmPassword('');
+          await syncSessionAndAuthenticate(
+            resolvedUser,
+            accessToken,
+            refreshToken,
+            companionToken,
+            true
+          );
+          return;
+        }
+
+        // Email confirmation required
+        setPassword('');
+        setConfirmPassword('');
+        setResendCooldown(60);
+        setMode('verify-email');
       }
     } catch (err: any) {
-      setError(err.message || 'Registration failed.');
+      const formatted = formatFriendlyAuthError(err?.message || 'Registration failed.');
+      setError(formatted.message);
+      setNeedsEmailVerification(formatted.isUnverified);
     } finally {
       setLoading(false);
     }
+  };
+
+  const handleResendVerification = async () => {
+    if (!email.trim()) {
+      setError('Please enter your email address.');
+      return;
+    }
+    if (resendCooldown > 0) return;
+    setResendVerificationLoading(true);
+    setError(null);
+    setSuccessMsg(null);
+    try {
+      const redirectUrl = isNative
+        ? `${getAuthWebUrl()}?return_to=chatpilot://auth&source=app`
+        : window.location.origin;
+      const { error: resendErr } = await supabase.auth.resend({
+        type: 'signup',
+        email: email.trim(),
+        options: { emailRedirectTo: redirectUrl },
+      });
+      if (resendErr) throw resendErr;
+      setSuccessMsg(`Verification email sent to ${email.trim()}. Please check your inbox.`);
+      setResendCooldown(60);
+    } catch (err: any) {
+      setError(err?.message || 'Failed to resend verification email.');
+    } finally {
+      setResendVerificationLoading(false);
+    }
+  };
+
+  const getRecoveryRedirectUrl = (): string => {
+    if (isNative) {
+      return `${getAuthWebUrl()}?return_to=chatpilot://auth&source=app`;
+    }
+    return window.location.origin;
   };
 
   // Screen 1: Send Password Reset Link Email
   const handleForgotPassword = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
+    setSuccessMsg(null);
     if (!email) {
       setError('Please enter your email address.');
       return;
     }
     setLoading(true);
+    const redirectUrl = getRecoveryRedirectUrl();
     try {
-      const redirectUrl = window.location.origin;
       await api.forgotPassword({ email, redirect_to: redirectUrl });
       setSuccessMsg(null);
       setResendCooldown(60);
       setMode('link-sent');
     } catch (err: any) {
-      setError(err.message || 'Failed to send password reset link.');
+      try {
+        const { error: supaErr } = await supabase.auth.resetPasswordForEmail(email.trim(), {
+          redirectTo: redirectUrl,
+        });
+        if (supaErr) throw supaErr;
+        setSuccessMsg(null);
+        setResendCooldown(60);
+        setMode('link-sent');
+      } catch (directErr: any) {
+        setError(directErr?.message || err?.message || 'Failed to send password reset link.');
+      }
     } finally {
       setLoading(false);
     }
@@ -375,13 +551,22 @@ export const AuthView: React.FC<AuthViewProps> = ({
     if (resendCooldown > 0) return;
     setError(null);
     setLoading(true);
+    const redirectUrl = getRecoveryRedirectUrl();
     try {
-      const redirectUrl = window.location.origin;
       await api.forgotPassword({ email, redirect_to: redirectUrl });
       setSuccessMsg(`New reset link sent to ${email}`);
       setResendCooldown(60);
     } catch (err: any) {
-      setError(err.message || 'Failed to resend reset link.');
+      try {
+        const { error: supaErr } = await supabase.auth.resetPasswordForEmail(email.trim(), {
+          redirectTo: redirectUrl,
+        });
+        if (supaErr) throw supaErr;
+        setSuccessMsg(`New reset link sent to ${email}`);
+        setResendCooldown(60);
+      } catch (directErr: any) {
+        setError(directErr?.message || err?.message || 'Failed to resend reset link.');
+      }
     } finally {
       setLoading(false);
     }
@@ -411,11 +596,25 @@ export const AuthView: React.FC<AuthViewProps> = ({
       });
 
       if (res.status === 'success') {
+        setNewPassword('');
+        setConfirmNewPassword('');
         setSuccessMsg(null);
         setMode('recovery-success');
+        return;
       }
     } catch (err: any) {
-      setError(err.message || 'Failed to update password.');
+      try {
+        const { error: supaErr } = await supabase.auth.updateUser({ password: newPassword });
+        if (supaErr) throw supaErr;
+        setNewPassword('');
+        setConfirmNewPassword('');
+        setSuccessMsg(null);
+        setMode('recovery-success');
+        return;
+      } catch (directErr: any) {
+        const formatted = formatFriendlyAuthError(directErr?.message || err?.message || 'Failed to update password.');
+        setError(formatted.message);
+      }
     } finally {
       setLoading(false);
     }
@@ -472,12 +671,14 @@ export const AuthView: React.FC<AuthViewProps> = ({
   if (isNative && !showDirectLogin) {
     return (
       <MobileWelcomeView
-        onOpenBrowserLogin={() => {
+        onOpenBrowserLogin={(provider) => {
           setIsWaitingForCallback(true);
-          openAuthInSystemBrowser();
+          setError(null);
+          openAuthInSystemBrowser(undefined, provider);
         }}
         onAuthenticated={onAuthenticated}
         isWaitingForCallback={isWaitingForCallback}
+        initialError={error}
       />
     );
   }
@@ -638,24 +839,45 @@ export const AuthView: React.FC<AuthViewProps> = ({
                   : mode === 'register' ? 'Create Account'
                     : mode === 'forgot' ? 'Forgot your password?'
                       : mode === 'link-sent' ? 'Reset Link Sent'
-                        : mode === 'create-new-password' ? 'Create New Password'
-                          : 'Password Updated'}
+                        : mode === 'verify-email' ? 'Verify Your Email'
+                          : mode === 'create-new-password' ? 'Create New Password'
+                            : 'Password Updated'}
               </h2>
               <p className="text-xs md:text-sm text-[#76777c] mt-1 font-sans">
                 {mode === 'login' ? 'Your personal AI companion is ready.'
                   : mode === 'register' ? 'Join ChatPilot AI to automate and assist.'
                     : mode === 'forgot' ? 'Enter your registered email address to receive a password reset link.'
                       : mode === 'link-sent' ? `We sent a reset link to ${email || 'your email'}. Tap the link to change your password.`
-                        : mode === 'create-new-password' ? 'Set a strong new password for your account.'
-                          : 'Your credentials have been securely updated.'}
+                        : mode === 'verify-email' ? `Confirm your email address (${email || 'your email'}) to activate your account.`
+                          : mode === 'create-new-password' ? 'Set a strong new password for your account.'
+                            : 'Your credentials have been securely updated.'}
               </p>
             </div>
 
             {/* Error or Success Alerts */}
             {error && (
-              <div className="p-3 bg-rose-50 border border-rose-200 rounded-xl flex items-center gap-2.5 text-xs text-rose-800 animate-in fade-in">
-                <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0" />
-                <span>{error}</span>
+              <div className="p-3 bg-rose-50 border border-rose-200 rounded-xl space-y-2 text-xs text-rose-800 animate-in fade-in">
+                <div className="flex items-center gap-2.5">
+                  <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0" />
+                  <span>{error}</span>
+                </div>
+                {needsEmailVerification && email.trim() && (
+                  <button
+                    type="button"
+                    onClick={handleResendVerification}
+                    disabled={resendVerificationLoading || resendCooldown > 0}
+                    className="w-full py-1.5 px-3 rounded-lg bg-white border border-rose-300 text-rose-800 font-semibold text-[11px] hover:bg-rose-100/60 transition flex items-center justify-center gap-1.5 disabled:opacity-60"
+                  >
+                    <Send className="w-3 h-3" />
+                    <span>
+                      {resendVerificationLoading
+                        ? 'Sending verification...'
+                        : resendCooldown > 0
+                          ? `Resend in ${resendCooldown}s`
+                          : 'Resend Verification Email'}
+                    </span>
+                  </button>
+                )}
               </div>
             )}
             {successMsg && (
@@ -787,20 +1009,36 @@ export const AuthView: React.FC<AuthViewProps> = ({
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
                     placeholder="Password"
-                    className="w-full pl-10 pr-4 py-3 bg-[#fbf9f6] border border-[#e3dad1] rounded-xl text-sm text-[#1b1c1a] placeholder:text-[#9c9da2] focus:outline-none focus:border-[#c84b1a] focus:bg-white transition"
+                    className="w-full pl-10 pr-11 py-3 bg-[#fbf9f6] border border-[#e3dad1] rounded-xl text-sm text-[#1b1c1a] placeholder:text-[#9c9da2] focus:outline-none focus:border-[#c84b1a] focus:bg-white transition"
                   />
+                  <button
+                    type="button"
+                    onClick={() => setShowPassword(!showPassword)}
+                    aria-label={showPassword ? 'Hide password' : 'Show password'}
+                    className="absolute right-3.5 text-[#8a8b90] hover:text-[#1b1c1a] transition p-1"
+                  >
+                    {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                  </button>
                 </div>
 
                 <div className="relative flex items-center">
                   <Lock className="w-4 h-4 text-[#8a8b90] absolute left-3.5 pointer-events-none" />
                   <input
-                    type={showPassword ? 'text' : 'password'}
+                    type={showConfirmPassword ? 'text' : 'password'}
                     required
                     value={confirmPassword}
                     onChange={(e) => setConfirmPassword(e.target.value)}
                     placeholder="Confirm password"
-                    className="w-full pl-10 pr-4 py-3 bg-[#fbf9f6] border border-[#e3dad1] rounded-xl text-sm text-[#1b1c1a] placeholder:text-[#9c9da2] focus:outline-none focus:border-[#c84b1a] focus:bg-white transition"
+                    className="w-full pl-10 pr-11 py-3 bg-[#fbf9f6] border border-[#e3dad1] rounded-xl text-sm text-[#1b1c1a] placeholder:text-[#9c9da2] focus:outline-none focus:border-[#c84b1a] focus:bg-white transition"
                   />
+                  <button
+                    type="button"
+                    onClick={() => setShowConfirmPassword(!showConfirmPassword)}
+                    aria-label={showConfirmPassword ? 'Hide confirm password' : 'Show confirm password'}
+                    className="absolute right-3.5 text-[#8a8b90] hover:text-[#1b1c1a] transition p-1"
+                  >
+                    {showConfirmPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                  </button>
                 </div>
 
                 <button
@@ -890,6 +1128,51 @@ export const AuthView: React.FC<AuthViewProps> = ({
               </div>
             )}
 
+            {/* SCREEN 2B: EMAIL VERIFICATION PENDING */}
+            {mode === 'verify-email' && (
+              <div className="space-y-6 text-center py-2 animate-in fade-in">
+                <div className="w-16 h-16 mx-auto rounded-3xl bg-[#fff2ed] border border-[#fbd4c6] flex items-center justify-center shadow-xs">
+                  <Mail className="w-8 h-8 text-[#c84b1a]" />
+                </div>
+                <div className="space-y-2">
+                  <div className="inline-flex items-center px-2.5 py-0.5 rounded-full bg-amber-100 text-amber-800 font-mono text-[10px] font-bold uppercase">
+                    Verification Pending
+                  </div>
+                  <h3 className="font-serif text-2xl font-bold text-[#1b1c1a]">
+                    Confirm your email address
+                  </h3>
+                  <p className="text-xs md:text-sm text-[#5e5f63] leading-relaxed max-w-sm mx-auto">
+                    We sent a verification link to <strong className="text-[#1b1c1a] font-mono">{email}</strong>.
+                    Please click the link in your email before signing in.
+                  </p>
+                </div>
+
+                <div className="p-3 bg-[#fbf9f6] border border-[#ede5dc] rounded-2xl flex items-center justify-between text-xs text-[#5e5f63]">
+                  <span>Didn't receive the email?</span>
+                  {resendCooldown > 0 ? (
+                    <span className="font-mono text-[#c84b1a] font-bold">Resend in {resendCooldown}s</span>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={handleResendVerification}
+                      disabled={resendVerificationLoading}
+                      className="text-[#c84b1a] hover:underline font-bold"
+                    >
+                      {resendVerificationLoading ? 'Sending...' : 'Resend verification'}
+                    </button>
+                  )}
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => { setMode('login'); setError(null); setNeedsEmailVerification(false); }}
+                  className="w-full text-center text-xs text-[#76777c] hover:text-[#1b1c1a] transition pt-2"
+                >
+                  ← Back to Sign In
+                </button>
+              </div>
+            )}
+
             {/* SCREEN 3: CREATE NEW PASSWORD */}
             {mode === 'create-new-password' && (
               <form onSubmit={handleResetPassword} className="space-y-4">
@@ -897,7 +1180,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
                   <div className="relative flex items-center">
                     <Lock className="w-4 h-4 text-[#8a8b90] absolute left-3.5 pointer-events-none" />
                     <input
-                      type={showPassword ? 'text' : 'password'}
+                      type={showNewPassword ? 'text' : 'password'}
                       required
                       value={newPassword}
                       onChange={(e) => setNewPassword(e.target.value)}
@@ -906,10 +1189,11 @@ export const AuthView: React.FC<AuthViewProps> = ({
                     />
                     <button
                       type="button"
-                      onClick={() => setShowPassword(!showPassword)}
+                      onClick={() => setShowNewPassword(!showNewPassword)}
+                      aria-label={showNewPassword ? 'Hide new password' : 'Show new password'}
                       className="absolute right-3.5 text-[#8a8b90] hover:text-[#1b1c1a] transition p-1"
                     >
-                      {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                      {showNewPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                     </button>
                   </div>
                 </div>
@@ -918,13 +1202,21 @@ export const AuthView: React.FC<AuthViewProps> = ({
                   <div className="relative flex items-center">
                     <Lock className="w-4 h-4 text-[#8a8b90] absolute left-3.5 pointer-events-none" />
                     <input
-                      type={showPassword ? 'text' : 'password'}
+                      type={showConfirmNewPassword ? 'text' : 'password'}
                       required
                       value={confirmNewPassword}
                       onChange={(e) => setConfirmNewPassword(e.target.value)}
                       placeholder="Confirm new password"
                       className="w-full pl-10 pr-11 py-3 bg-[#fbf9f6] border border-[#e3dad1] rounded-xl text-sm text-[#1b1c1a] placeholder:text-[#9c9da2] focus:outline-none focus:border-[#c84b1a] focus:bg-white transition"
                     />
+                    <button
+                      type="button"
+                      onClick={() => setShowConfirmNewPassword(!showConfirmNewPassword)}
+                      aria-label={showConfirmNewPassword ? 'Hide confirm new password' : 'Show confirm new password'}
+                      className="absolute right-3.5 text-[#8a8b90] hover:text-[#1b1c1a] transition p-1"
+                    >
+                      {showConfirmNewPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                    </button>
                   </div>
                 </div>
 
