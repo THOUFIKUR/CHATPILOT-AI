@@ -534,9 +534,23 @@ export const PremiumView: React.FC = () => {
             </ul>
             <div className="pt-2">
               {isPremium ? (
-                <span className="inline-block px-3 py-1.5 rounded-lg bg-emerald-100 text-[11px] font-semibold text-emerald-800">
-                  Active Plan
-                </span>
+                sub?.billing_cycle === billingCycle ? (
+                  <span className="inline-block px-3 py-1.5 rounded-lg bg-emerald-100 text-[11px] font-semibold text-emerald-800">
+                    Active Plan ({billingCycle === 'yearly' ? 'Yearly — ₹599/yr' : 'Monthly — ₹79/mo'})
+                  </span>
+                ) : (
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="inline-block px-3 py-1.5 rounded-lg bg-[#efeeeb] text-[11px] font-semibold text-[#46464b]">
+                      Current Plan: {sub?.billing_cycle === 'yearly' ? 'Yearly (₹599/yr)' : 'Monthly (₹79/mo)'}
+                    </span>
+                    <button
+                      onClick={() => setIsUpgradeOpen(true)}
+                      className="px-3.5 py-1.5 rounded-lg bg-[#1b1c1a] text-white text-[11px] font-semibold hover:opacity-90 transition"
+                    >
+                      Switch to {billingCycle === 'yearly' ? 'Yearly (₹599/yr)' : 'Monthly (₹79/mo)'}
+                    </button>
+                  </div>
+                )
               ) : (
                 <button
                   onClick={() => setIsUpgradeOpen(true)}
