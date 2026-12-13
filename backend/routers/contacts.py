@@ -1,9 +1,9 @@
 import json
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 from typing import Optional, List, Dict, Any
-from database import get_supabase
-from config import settings
+from supabase import Client
+from auth_dependencies import AuthenticatedUser, get_current_user, get_user_supabase
 from utils.phone_utils import normalize_phone_e164, phones_match
 
 router = APIRouter(prefix="/api/contacts", tags=["contacts"])
@@ -58,17 +58,29 @@ def parse_contact_record(raw: Dict[str, Any]) -> Dict[str, Any]:
     return c
 
 @router.get("")
-async def get_contacts():
-    sb = get_supabase()
-    res = sb.table("contacts").select("*").order("created_at", desc=True).execute()
+async def get_contacts(
+    current_user: AuthenticatedUser = Depends(get_current_user),
+    db: Client = Depends(get_user_supabase),
+):
+    res = (
+        db.table("contacts")
+        .select("*")
+        .eq("owner_id", current_user.id)
+        .order("created_at", desc=True)
+        .execute()
+    )
     data = res.data or []
     return [parse_contact_record(c) for c in data]
 
 @router.post("")
-async def create_contact(contact: ContactCreate):
-    sb = get_supabase()
+async def create_contact(
+    contact: ContactCreate,
+    current_user: AuthenticatedUser = Depends(get_current_user),
+    db: Client = Depends(get_user_supabase),
+):
     data = contact.dict()
-    data["owner_id"] = settings.DEFAULT_OWNER_ID
+    data.pop("user_id", None)
+    data["owner_id"] = current_user.id
 
     # Normalize phone to E.164 (handles Saudi Arabia +966 and India +91)
     if data.get("phone_e164"):
@@ -77,18 +89,30 @@ async def create_contact(contact: ContactCreate):
         if not data.get("whatsapp_jid"):
             data["whatsapp_jid"] = f"{norm_phone.lstrip('+')}@s.whatsapp.net"
 
-        # Check for existing contact by phone to prevent duplicates
-        existing = sb.table("contacts").select("*").eq("phone_e164", norm_phone).execute()
+        # Check for existing contact by phone strictly within current user's contacts
+        existing = (
+            db.table("contacts")
+            .select("*")
+            .eq("owner_id", current_user.id)
+            .eq("phone_e164", norm_phone)
+            .execute()
+        )
         if existing.data:
             c_id = existing.data[0]["id"]
             upd_data = {
                 "display_name": data.get("display_name") or existing.data[0]["display_name"],
                 "is_selected": data.get("is_selected", existing.data[0]["is_selected"]),
                 "auto_reply_enabled": data.get("auto_reply_enabled", existing.data[0]["auto_reply_enabled"]),
-                "reply_mode": data.get("reply_mode", existing.data[0]["reply_mode"])
+                "reply_mode": data.get("reply_mode", existing.data[0]["reply_mode"]),
             }
-            sb.table("contacts").update(upd_data).eq("id", c_id).execute()
-            updated_res = sb.table("contacts").select("*").eq("id", c_id).execute()
+            db.table("contacts").update(upd_data).eq("id", c_id).eq("owner_id", current_user.id).execute()
+            updated_res = (
+                db.table("contacts")
+                .select("*")
+                .eq("id", c_id)
+                .eq("owner_id", current_user.id)
+                .execute()
+            )
             return parse_contact_record(updated_res.data[0])
 
     if not data.get("whatsapp_jid") and data.get("display_name"):
@@ -102,27 +126,39 @@ async def create_contact(contact: ContactCreate):
         "user_notes": data.get("notes") or "",
         "custom_instructions": data.pop("custom_instructions", None),
         "reply_delay": data.pop("reply_delay", 2),
-        "safety_status": data.pop("safety_status", "nominal")
+        "safety_status": data.pop("safety_status", "nominal"),
     }
     data["notes"] = json.dumps(notes_pack)
 
-    res = sb.table("contacts").insert(data).execute()
+    res = db.table("contacts").insert(data).execute()
     if not res.data:
         raise HTTPException(status_code=400, detail="Failed to create contact")
     return parse_contact_record(res.data[0])
 
 @router.put("/{contact_id}")
-async def update_contact(contact_id: str, updates: ContactUpdate):
-    sb = get_supabase()
-    # Fetch existing
-    cur = sb.table("contacts").select("*").eq("id", contact_id).execute()
+async def update_contact(
+    contact_id: str,
+    updates: ContactUpdate,
+    current_user: AuthenticatedUser = Depends(get_current_user),
+    db: Client = Depends(get_user_supabase),
+):
+    # Fetch existing strictly scoped by owner_id
+    cur = (
+        db.table("contacts")
+        .select("*")
+        .eq("id", contact_id)
+        .eq("owner_id", current_user.id)
+        .execute()
+    )
     if not cur.data:
         raise HTTPException(status_code=404, detail="Contact not found")
-    
+
     current_rec = cur.data[0]
     parsed_cur = parse_contact_record(current_rec)
 
     update_dict = {k: v for k, v in updates.dict().items() if v is not None}
+    update_dict.pop("owner_id", None)
+    update_dict.pop("user_id", None)
 
     if "phone_e164" in update_dict and update_dict["phone_e164"]:
         update_dict["phone_e164"] = normalize_phone_e164(update_dict["phone_e164"])
@@ -140,17 +176,36 @@ async def update_contact(contact_id: str, updates: ContactUpdate):
         "user_notes": notes_val,
         "custom_instructions": custom_inst,
         "reply_delay": delay_val,
-        "safety_status": safety_val
+        "safety_status": safety_val,
     }
     update_dict["notes"] = json.dumps(notes_pack)
 
-    res = sb.table("contacts").update(update_dict).eq("id", contact_id).execute()
+    res = (
+        db.table("contacts")
+        .update(update_dict)
+        .eq("id", contact_id)
+        .eq("owner_id", current_user.id)
+        .execute()
+    )
     if not res.data:
-        raise HTTPException(status_code=400, detail="Failed to update contact")
+        raise HTTPException(status_code=404, detail="Contact not found")
     return parse_contact_record(res.data[0])
 
 @router.delete("/{contact_id}")
-async def delete_contact(contact_id: str):
-    sb = get_supabase()
-    res = sb.table("contacts").delete().eq("id", contact_id).execute()
+async def delete_contact(
+    contact_id: str,
+    current_user: AuthenticatedUser = Depends(get_current_user),
+    db: Client = Depends(get_user_supabase),
+):
+    cur = (
+        db.table("contacts")
+        .select("id")
+        .eq("id", contact_id)
+        .eq("owner_id", current_user.id)
+        .execute()
+    )
+    if not cur.data:
+        raise HTTPException(status_code=404, detail="Contact not found")
+
+    db.table("contacts").delete().eq("id", contact_id).eq("owner_id", current_user.id).execute()
     return {"success": True, "id": contact_id}

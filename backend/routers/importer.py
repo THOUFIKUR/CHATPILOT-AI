@@ -1,6 +1,8 @@
-from fastapi import APIRouter, UploadFile, File, HTTPException
+from fastapi import APIRouter, Depends, UploadFile, File, HTTPException
 from pydantic import BaseModel
 from typing import List, Dict, Any, Optional
+from supabase import Client
+from auth_dependencies import AuthenticatedUser, get_current_user, get_user_supabase
 from services.importer_service import importer_service
 
 router = APIRouter(prefix="/api/import", tags=["import"])
@@ -12,8 +14,12 @@ class ImportExecuteRequest(BaseModel):
     phone_or_jid: Optional[str] = None
 
 @router.post("/preview")
-async def preview_import(file: UploadFile = File(...)):
-    if not file.filename.endswith(".txt"):
+async def preview_import(
+    file: UploadFile = File(...),
+    current_user: AuthenticatedUser = Depends(get_current_user),
+    db: Client = Depends(get_user_supabase),
+):
+    if not file.filename or not file.filename.endswith(".txt"):
         raise HTTPException(status_code=400, detail="Only WhatsApp .txt export files are supported")
     
     content_bytes = await file.read()
@@ -31,14 +37,22 @@ async def preview_import(file: UploadFile = File(...)):
     return preview
 
 @router.post("/execute")
-async def execute_import(req: ImportExecuteRequest):
+async def execute_import(
+    req: ImportExecuteRequest,
+    current_user: AuthenticatedUser = Depends(get_current_user),
+    db: Client = Depends(get_user_supabase),
+):
     try:
         result = await importer_service.execute_import(
             messages=req.messages,
             user_sender_name=req.user_sender_name,
             contact_display_name=req.contact_display_name,
-            phone_or_jid=req.phone_or_jid
+            owner_id=current_user.id,
+            phone_or_jid=req.phone_or_jid,
+            db=db,
         )
         return result
+    except HTTPException:
+        raise
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))

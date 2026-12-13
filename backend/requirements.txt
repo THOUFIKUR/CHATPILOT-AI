@@ -5,3 +5,4 @@ supabase>=2.34.0
 httpx>=0.28.0
 python-dotenv>=1.0.0
 python-multipart>=0.0.9
+PyJWT[crypto]>=2.8.0

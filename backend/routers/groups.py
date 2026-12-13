@@ -1,8 +1,8 @@
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 from typing import Optional, List
-from database import get_supabase
-from config import settings
+from supabase import Client
+from auth_dependencies import AuthenticatedUser, get_current_user, get_user_supabase
 import logging
 
 logger = logging.getLogger(__name__)
@@ -25,15 +25,27 @@ class GroupUpdate(BaseModel):
     trigger_mode: Optional[str] = None
 
 @router.get("")
-async def get_groups():
-    res = get_supabase().table("chatpilot_groups").select("*").order("created_at", desc=True).execute()
+async def get_groups(
+    current_user: AuthenticatedUser = Depends(get_current_user),
+    db: Client = Depends(get_user_supabase),
+):
+    res = (
+        db.table("chatpilot_groups")
+        .select("*")
+        .eq("owner_id", current_user.id)
+        .order("created_at", desc=True)
+        .execute()
+    )
     return res.data or []
 
 @router.post("")
-async def create_group(group: GroupCreate):
-    sb = get_supabase()
+async def create_group(
+    group: GroupCreate,
+    current_user: AuthenticatedUser = Depends(get_current_user),
+    db: Client = Depends(get_user_supabase),
+):
     data = group.dict()
-    data["owner_id"] = settings.DEFAULT_OWNER_ID
+    data["owner_id"] = current_user.id
 
     clean_name = data["group_name"].strip()
     if not clean_name:
@@ -51,37 +63,85 @@ async def create_group(group: GroupCreate):
     if data.get("trigger_mode") not in ("mention_only", "all_messages"):
         data["trigger_mode"] = "mention_only"
 
-    # Check if group already exists to prevent duplicate
-    existing = sb.table("chatpilot_groups").select("*").or_(f"whatsapp_jid.eq.{data['whatsapp_jid']},group_name.eq.{clean_name}").execute()
+    # Check if group already exists for this owner to prevent duplicate
+    existing = (
+        db.table("chatpilot_groups")
+        .select("*")
+        .eq("owner_id", current_user.id)
+        .or_(f"whatsapp_jid.eq.{data['whatsapp_jid']},group_name.eq.{clean_name}")
+        .execute()
+    )
     if existing.data:
         g_id = existing.data[0]["id"]
-        upd = sb.table("chatpilot_groups").update({
-            "is_selected": data.get("is_selected", True),
-            "auto_reply_enabled": data.get("auto_reply_enabled", False),
-            "reply_mode": data.get("reply_mode", "approval"),
-            "trigger_mode": data.get("trigger_mode", "mention_only")
-        }).eq("id", g_id).execute()
+        upd = (
+            db.table("chatpilot_groups")
+            .update({
+                "is_selected": data.get("is_selected", True),
+                "auto_reply_enabled": data.get("auto_reply_enabled", False),
+                "reply_mode": data.get("reply_mode", "approval"),
+                "trigger_mode": data.get("trigger_mode", "mention_only"),
+            })
+            .eq("id", g_id)
+            .eq("owner_id", current_user.id)
+            .execute()
+        )
         return upd.data[0]
 
-    res = sb.table("chatpilot_groups").insert(data).execute()
+    res = db.table("chatpilot_groups").insert(data).execute()
     if not res.data:
         raise HTTPException(status_code=400, detail="Failed to create group")
     return res.data[0]
 
 @router.put("/{group_id}")
-async def update_group(group_id: str, updates: GroupUpdate):
+async def update_group(
+    group_id: str,
+    updates: GroupUpdate,
+    current_user: AuthenticatedUser = Depends(get_current_user),
+    db: Client = Depends(get_user_supabase),
+):
+    cur = (
+        db.table("chatpilot_groups")
+        .select("id")
+        .eq("id", group_id)
+        .eq("owner_id", current_user.id)
+        .execute()
+    )
+    if not cur.data:
+        raise HTTPException(status_code=404, detail="Group not found")
+
     data = {k: v for k, v in updates.dict().items() if v is not None}
+    data.pop("owner_id", None)
     if "reply_mode" in data and data["reply_mode"] not in ("approval", "automatic"):
         data["reply_mode"] = "approval"
     if "trigger_mode" in data and data["trigger_mode"] not in ("mention_only", "all_messages"):
         data["trigger_mode"] = "mention_only"
 
-    res = get_supabase().table("chatpilot_groups").update(data).eq("id", group_id).execute()
+    res = (
+        db.table("chatpilot_groups")
+        .update(data)
+        .eq("id", group_id)
+        .eq("owner_id", current_user.id)
+        .execute()
+    )
     if not res.data:
         raise HTTPException(status_code=404, detail="Group not found")
     return res.data[0]
 
 @router.delete("/{group_id}")
-async def delete_group(group_id: str):
-    res = get_supabase().table("chatpilot_groups").delete().eq("id", group_id).execute()
+async def delete_group(
+    group_id: str,
+    current_user: AuthenticatedUser = Depends(get_current_user),
+    db: Client = Depends(get_user_supabase),
+):
+    cur = (
+        db.table("chatpilot_groups")
+        .select("id")
+        .eq("id", group_id)
+        .eq("owner_id", current_user.id)
+        .execute()
+    )
+    if not cur.data:
+        raise HTTPException(status_code=404, detail="Group not found")
+
+    db.table("chatpilot_groups").delete().eq("id", group_id).eq("owner_id", current_user.id).execute()
     return {"success": True, "deleted": group_id}
