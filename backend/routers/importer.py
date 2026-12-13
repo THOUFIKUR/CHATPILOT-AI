@@ -3,6 +3,7 @@ from pydantic import BaseModel
 from typing import List, Dict, Any, Optional
 from supabase import Client
 from auth_dependencies import AuthenticatedUser, get_current_user, get_user_supabase
+from services.analytics_service import capture_event
 from services.importer_service import importer_service
 
 router = APIRouter(prefix="/api/import", tags=["import"])
@@ -20,21 +21,41 @@ async def preview_import(
     db: Client = Depends(get_user_supabase),
 ):
     if not file.filename or not file.filename.endswith(".txt"):
+        capture_event(
+            current_user.id,
+            "import_backend_failed",
+            {"source_type": "whatsapp_txt", "error_code": "unsupported_file_type"},
+        )
         raise HTTPException(status_code=400, detail="Only WhatsApp .txt export files are supported")
-    
-    content_bytes = await file.read()
+
     try:
-        content = content_bytes.decode("utf-8")
-    except UnicodeDecodeError:
-        content = content_bytes.decode("latin-1")
+        content_bytes = await file.read()
+        try:
+            content = content_bytes.decode("utf-8")
+        except UnicodeDecodeError:
+            content = content_bytes.decode("latin-1")
 
-    messages = importer_service.parse_txt(content)
-    if not messages:
-        raise HTTPException(status_code=400, detail="No readable messages found in text file")
+        messages = importer_service.parse_txt(content)
+        if not messages:
+            capture_event(
+                current_user.id,
+                "import_backend_failed",
+                {"source_type": "whatsapp_txt", "error_code": "no_readable_messages"},
+            )
+            raise HTTPException(status_code=400, detail="No readable messages found in text file")
 
-    preview = importer_service.analyze_preview(messages)
-    preview["parsed_messages"] = messages
-    return preview
+        preview = importer_service.analyze_preview(messages)
+        preview["parsed_messages"] = messages
+        return preview
+    except HTTPException:
+        raise
+    except Exception as exc:
+        capture_event(
+            current_user.id,
+            "import_backend_failed",
+            {"source_type": "whatsapp_txt", "error_code": type(exc).__name__},
+        )
+        raise HTTPException(status_code=500, detail="Failed to process import file")
 
 @router.post("/execute")
 async def execute_import(

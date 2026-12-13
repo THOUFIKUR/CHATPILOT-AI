@@ -7,3 +7,4 @@ python-dotenv>=1.0.0
 python-multipart>=0.0.9
 PyJWT[crypto]>=2.8.0
 razorpay>=1.4.2
+posthog>=3.7.0

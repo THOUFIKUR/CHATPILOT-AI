@@ -6,6 +6,7 @@ from typing import List, Dict, Any, Optional
 from config import settings
 from database import get_supabase, log_activity
 from services._tenant import require_owner_id, resolve_db
+from services.analytics_service import capture_event
 
 logger = logging.getLogger(__name__)
 
@@ -49,6 +50,26 @@ class AIProviderManager:
             if secret and len(secret) >= 6:
                 msg = msg.replace(secret, "***")
         return msg
+
+    @staticmethod
+    def _classify_error_code(err: Any) -> str:
+        """Map an exception to a safe, non-PII error code without raw text or keys."""
+        if isinstance(err, httpx.TimeoutException):
+            return "timeout"
+        if isinstance(err, httpx.HTTPStatusError):
+            return f"http_{err.response.status_code}"
+        msg = str(err or "").lower()
+        if "429" in msg or "rate limit" in msg or "quota" in msg or "exhausted" in msg:
+            return "rate_limited"
+        if "401" in msg or "403" in msg or "unauthorized" in msg or "invalid api key" in msg:
+            return "auth_error"
+        if "empty or blank text" in msg:
+            return "empty_response"
+        if "not configured" in msg or "api key" in msg:
+            return "missing_api_key"
+        if "timeout" in msg or "timed out" in msg:
+            return "timeout"
+        return type(err).__name__
 
     def _resolve_custom_key(
         self,
@@ -184,10 +205,20 @@ class AIProviderManager:
         except Exception as e:
             latency = int((time.time() - start_time) * 1000)
             safe_err = self._sanitize_error(e, custom_key)
+            resolved_model = model_name or self._default_model_for(provider_name)
+            capture_event(
+                owner_id or "backend-system",
+                "ai_provider_backend_failed",
+                {
+                    "provider": provider_name,
+                    "model": resolved_model,
+                    "error_code": self._classify_error_code(e),
+                },
+            )
             if owner_id:
                 self._log_usage(
                     provider_name=provider_name,
-                    model_name=model_name or self._default_model_for(provider_name),
+                    model_name=resolved_model,
                     request_status="error",
                     prompt_tokens=0,
                     completion_tokens=0,
@@ -349,6 +380,15 @@ class AIProviderManager:
                 latency = int((time.time() - start_t) * 1000)
                 safe_err = self._sanitize_error(e, custom_key)
                 logger.warning(f"Provider {prov_name} ({model}) failed or returned empty: {safe_err}. Falling back...")
+                capture_event(
+                    owner_id or "backend-system",
+                    "ai_provider_backend_failed",
+                    {
+                        "provider": prov_name,
+                        "model": model,
+                        "error_code": self._classify_error_code(e),
+                    },
+                )
                 self._log_usage(
                     provider_name=prov_name,
                     model_name=model,
@@ -399,6 +439,15 @@ class AIProviderManager:
                 }
         except Exception as fb_err1:
             logger.warning(f"Guaranteed Gemini fallback failed: {self._sanitize_error(fb_err1, gem_key)}. Trying OpenRouter deepseek...")
+            capture_event(
+                owner_id or "backend-system",
+                "ai_provider_backend_failed",
+                {
+                    "provider": "gemini",
+                    "model": "gemini-flash-lite-latest",
+                    "error_code": self._classify_error_code(fb_err1),
+                },
+            )
             or_key = owner_custom_keys.get("openrouter")
             try:
                 start_t = time.time()
@@ -433,7 +482,25 @@ class AIProviderManager:
                     }
             except Exception as fb_err2:
                 logger.error(f"Guaranteed OpenRouter fallback also failed: {self._sanitize_error(fb_err2, or_key)}")
+                capture_event(
+                    owner_id or "backend-system",
+                    "ai_provider_backend_failed",
+                    {
+                        "provider": "openrouter",
+                        "model": "deepseek/deepseek-chat",
+                        "error_code": self._classify_error_code(fb_err2),
+                    },
+                )
 
+        capture_event(
+            owner_id or "backend-system",
+            "ai_provider_backend_failed",
+            {
+                "provider": "all",
+                "model": "all",
+                "error_code": "all_providers_failed",
+            },
+        )
         raise Exception(f"All AI providers failed. Last error: {self._sanitize_error(last_error)}")
 
     async def generate_with_provider(

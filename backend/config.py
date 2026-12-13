@@ -13,6 +13,21 @@ else:
     load_dotenv(override=True)
 
 
+def _detect_environment() -> str:
+    raw_env = (os.getenv("APP_ENV") or os.getenv("ENVIRONMENT") or "").strip().lower()
+    if raw_env in ("production", "prod"):
+        return "production"
+    if raw_env in ("preview", "staging", "pr"):
+        return "preview"
+    if raw_env in ("development", "dev", "local"):
+        return "development"
+    if os.getenv("IS_PULL_REQUEST", "").strip().lower() == "true":
+        return "preview"
+    if os.getenv("RENDER", "").strip().lower() == "true":
+        return "production"
+    return "development"
+
+
 class Settings:
     SUPABASE_URL: str = os.getenv("SUPABASE_URL", "https://bxtqwqarxddrnkshwezg.supabase.co")
     SUPABASE_PUBLISHABLE_KEY: str = os.getenv("SUPABASE_PUBLISHABLE_KEY", "sb_publishable_sNGNyPCqbfKu5Tum52iaUA_K5J9ODd_")
@@ -41,6 +56,11 @@ class Settings:
 
     PORT: int = int(os.getenv("PORT", "8000"))
     HOST: str = os.getenv("HOST", "127.0.0.1")
+
+    ENVIRONMENT: str = _detect_environment()
+    APP_ENV: str = ENVIRONMENT
+    POSTHOG_PROJECT_TOKEN: str = os.getenv("POSTHOG_PROJECT_TOKEN", "").strip()
+    POSTHOG_HOST: str = os.getenv("POSTHOG_HOST", "https://eu.i.posthog.com").strip() or "https://eu.i.posthog.com"
 
 
 settings = Settings()
