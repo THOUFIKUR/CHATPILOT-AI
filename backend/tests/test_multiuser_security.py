@@ -443,20 +443,20 @@ def test_03_conversations_isolation(sec_ctx: SecurityTestContext):
     assert conv_b_id
     assert conv_a_id != conv_b_id
 
+    sec_ctx.shared["conv_a_id"] = conv_a_id
+    sec_ctx.shared["conv_b_id"] = conv_b_id
+    sec_ctx.shared["imp_contact_a_id"] = imp_a_data["contact_id"]
+    sec_ctx.shared["imp_contact_b_id"] = imp_b_data["contact_id"]
+
     convs_a = _asgi_request("GET", "/api/conversations", headers=ua.headers())
     convs_b = _asgi_request("GET", "/api/conversations", headers=ub.headers())
-    assert convs_a.status_code == 200
-    assert convs_b.status_code == 200
+    assert convs_a.status_code == 200, convs_a.text
+    assert convs_b.status_code == 200, convs_b.text
 
     a_conv_ids = {c["id"] for c in convs_a.json()}
     b_conv_ids = {c["id"] for c in convs_b.json()}
     assert conv_a_id in a_conv_ids and conv_b_id not in a_conv_ids
     assert conv_b_id in b_conv_ids and conv_a_id not in b_conv_ids
-
-    sec_ctx.shared["conv_a_id"] = conv_a_id
-    sec_ctx.shared["conv_b_id"] = conv_b_id
-    sec_ctx.shared["imp_contact_a_id"] = imp_a_data["contact_id"]
-    sec_ctx.shared["imp_contact_b_id"] = imp_b_data["contact_id"]
 
 
 # ---------------------------------------------------------------------------
@@ -1010,6 +1010,29 @@ def test_09_unauthorized_requests_and_companion_auth(sec_ctx: SecurityTestContex
     health = _asgi_request("GET", "/api/health")
     assert health.status_code == 200
     assert "contacts_count" not in health.json()
+
+    # Post-migration Supabase REST anon key must be denied (401 / 42501)
+    anon_headers = {
+        "apikey": config.settings.SUPABASE_PUBLISHABLE_KEY,
+        "Authorization": f"Bearer {config.settings.SUPABASE_PUBLISHABLE_KEY}",
+    }
+    for tbl in (
+        "contacts",
+        "conversations",
+        "messages",
+        "ai_providers",
+        "devices",
+        "app_settings",
+        "assistant_sessions",
+        "reply_drafts",
+    ):
+        anon_res = httpx.get(
+            f"{config.settings.SUPABASE_URL.rstrip('/')}/rest/v1/{tbl}?select=id&limit=1",
+            headers=anon_headers,
+            timeout=10.0,
+        )
+        assert anon_res.status_code == 401, f"Expected anon 401 on {tbl}, got {anon_res.status_code}: {anon_res.text}"
+        assert "42501" in anon_res.text
 
     # Forged unsigned/tampered JWT rejected with 401
     fake_jwt = base64.urlsafe_b64encode(b'{"alg":"none"}').decode().rstrip("=") + "." + base64.urlsafe_b64encode(
