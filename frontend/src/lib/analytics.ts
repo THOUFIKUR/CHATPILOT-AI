@@ -17,7 +17,7 @@ export function initializeAnalytics() {
     capture_pageleave: true,
     autocapture: false,
     capture_performance: { web_vitals: true },
-    capture_exceptions: true,
+    capture_exceptions: false,
     tracing_headers: ['chatpilot-backend-5js6.onrender.com', 'localhost', '127.0.0.1'],
     // ChatPilot handles private WhatsApp content. Do not record the DOM.
     disable_session_recording: true,
