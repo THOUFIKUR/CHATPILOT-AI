@@ -35,9 +35,17 @@ export function setPendingReturnTo(url: string): void {
   if (!url || !url.startsWith('chatpilot://')) return;
   try {
     sessionStorage.setItem('chatpilot_return_to', url);
+    sessionStorage.setItem('chatpilot_relay_active', '1');
     localStorage.setItem('chatpilot_return_to', url);
     localStorage.setItem('chatpilot_return_to_ts', String(Date.now()));
   } catch {}
+}
+
+export function isRelaySessionActive(): boolean {
+  try {
+    if (sessionStorage.getItem('chatpilot_relay_active') === '1') return true;
+  } catch {}
+  return Boolean(getPendingReturnTo());
 }
 
 export function getPendingReturnTo(): string | null {

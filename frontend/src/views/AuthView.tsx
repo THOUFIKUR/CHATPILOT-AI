@@ -115,6 +115,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
     setIsCompletingSignIn(false);
     setRedirectingToApp(target);
     try {
+      sessionStorage.setItem('chatpilot_relay_active', '1');
       sessionStorage.setItem('chatpilot_relay_done', '1');
     } catch {}
     if (!hasAttemptedAppRedirectRef.current) {
