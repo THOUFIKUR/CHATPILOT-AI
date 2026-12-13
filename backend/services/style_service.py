@@ -1,6 +1,7 @@
 import re
 from typing import List, Dict, Any
 from database import get_supabase
+from services._tenant import require_owner_id, resolve_db
 import logging
 
 logger = logging.getLogger(__name__)
@@ -12,9 +13,11 @@ TANGLISH_KEYWORDS = {
     "illa", "paravala", "pathukalam", "vandhuten", "poren", "kelambiten"
 }
 
+
 class StyleLearner:
-    def __init__(self):
-        self.supabase = get_supabase()
+    @property
+    def supabase(self):
+        return get_supabase()
 
     def analyze_samples(self, samples: List[str]) -> Dict[str, Any]:
         """Analyze a list of outgoing messages to identify writing patterns."""
@@ -108,30 +111,46 @@ class StyleLearner:
             "summary": f"Speaks mostly in {language_tag} with {length_tag.lower()}. Tone is {tone.lower()}."
         }
 
-    def get_contact_style(self, contact_id: str) -> Dict[str, Any]:
-        """Fetch writing samples for contact and synthesize style."""
-        res = self.supabase.table("writing_samples")\
-            .select("sample_text")\
-            .eq("contact_id", contact_id)\
-            .limit(100)\
+    def get_contact_style(self, contact_id: str, owner_id: str, db=None) -> Dict[str, Any]:
+        """Fetch writing samples for contact scoped to owner_id and synthesize style."""
+        owner_id = require_owner_id(owner_id)
+        client = resolve_db(db)
+
+        res = (
+            client.table("writing_samples")
+            .select("sample_text")
+            .eq("contact_id", contact_id)
+            .eq("owner_id", owner_id)
+            .limit(100)
             .execute()
-        
+        )
+
         samples = [r["sample_text"] for r in (res.data or []) if r.get("sample_text")]
-        
+
         # Fallback to outgoing messages if writing_samples is empty
         if not samples:
-            conv_res = self.supabase.table("conversations").select("id").eq("contact_id", contact_id).execute()
+            conv_res = (
+                client.table("conversations")
+                .select("id")
+                .eq("contact_id", contact_id)
+                .eq("owner_id", owner_id)
+                .execute()
+            )
             if conv_res.data:
                 convo_id = conv_res.data[0]["id"]
-                msg_res = self.supabase.table("messages")\
-                    .select("body")\
-                    .eq("conversation_id", convo_id)\
-                    .eq("direction", "outgoing")\
-                    .neq("body", "<Media omitted>")\
-                    .limit(50)\
+                msg_res = (
+                    client.table("messages")
+                    .select("body")
+                    .eq("conversation_id", convo_id)
+                    .eq("owner_id", owner_id)
+                    .eq("direction", "outgoing")
+                    .neq("body", "<Media omitted>")
+                    .limit(50)
                     .execute()
+                )
                 samples = [m["body"] for m in (msg_res.data or []) if m.get("body")]
 
         return self.analyze_samples(samples)
+
 
 style_service = StyleLearner()

@@ -7,13 +7,15 @@ import hashlib
 import logging
 import uuid
 from datetime import datetime, timezone
-from typing import Dict, Any, List, Optional, Tuple
+from typing import Dict, Any, List, Optional
 from database import get_supabase, log_activity
 from config import settings
+from services._tenant import require_owner_id, resolve_db
 
 logger = logging.getLogger(__name__)
 
-DEFAULT_OWNER_SENDER_LABEL = "\u1d1b\u029c\u1d0f\u1d1c\u0493\u026a\u1d0b\u1d1c\u0280 \u0280\u1d00\u029c\u1d00\u1d0d\u1d00\u0274" # ᴛʜᴏᴜғɪᴋᴜʀ ʀᴀʜᴀᴍᴀɴ
+DEFAULT_OWNER_SENDER_LABEL = "\u1d1b\u029c\u1d0f\u1d1c\u0493\u026a\u1d0b\u1d1c\u0280 \u0280\u1d00\u029c\u1d00\u1d0d\u1d00\u0274"
+
 
 def parse_wa_timestamp(d_str: Optional[str], t_str: Optional[str]) -> Optional[str]:
     """Parse WhatsApp localized date and time into UTC ISO timestamp string."""
@@ -37,10 +39,21 @@ def parse_wa_timestamp(d_str: Optional[str], t_str: Optional[str]) -> Optional[s
             continue
     return None
 
+
 class PackageImporterService:
     def __init__(self, package_path: str = r"D:\CHATPILOT AI\ChatPilot_WhatsApp_Analysis_Package.zip"):
         self.package_path = package_path
-        self.supabase = get_supabase()
+
+    @property
+    def supabase(self):
+        return get_supabase()
+
+    @staticmethod
+    def _ensure_legacy_owner(owner_id: str) -> str:
+        owner_id = require_owner_id(owner_id)
+        if owner_id != settings.LEGACY_OWNER_ID:
+            raise PermissionError("Only legacy dataset owner can access server disk dataset")
+        return owner_id
 
     def calculate_sha256(self, filepath: str) -> str:
         h = hashlib.sha256()
@@ -49,11 +62,19 @@ class PackageImporterService:
                 h.update(chunk)
         return h.hexdigest()
 
-    def run_dry_run(self, owner_sender_label: str = DEFAULT_OWNER_SENDER_LABEL) -> Dict[str, Any]:
+    def run_dry_run(
+        self,
+        owner_id: str = "",
+        owner_sender_label: str = DEFAULT_OWNER_SENDER_LABEL,
+        db=None,
+    ) -> Dict[str, Any]:
         """
-        Executes a complete dry-run validation of the dataset package.
+        Executes a complete dry-run validation of the dataset package for the legacy owner.
         NO database writes are performed during this operation.
         """
+        owner_id = self._ensure_legacy_owner(owner_id)
+        client = resolve_db(db)
+
         if not os.path.exists(self.package_path):
             raise FileNotFoundError(f"WhatsApp dataset package not found at: {self.package_path}")
 
@@ -62,7 +83,7 @@ class PackageImporterService:
 
         with zipfile.ZipFile(self.package_path, "r") as z:
             file_names = z.namelist()
-            
+
             manifest_data = {}
             if "ChatPilot_WhatsApp_Analysis_Package/manifest.json" in file_names:
                 manifest_data = json.loads(z.read("ChatPilot_WhatsApp_Analysis_Package/manifest.json").decode("utf-8"))
@@ -76,7 +97,12 @@ class PackageImporterService:
 
             profile_files = [f for f in file_names if f.startswith("ChatPilot_WhatsApp_Analysis_Package/profiles/") and f.endswith(".json")]
 
-            existing_contacts_res = self.supabase.table("contacts").select("id, display_name").execute()
+            existing_contacts_res = (
+                client.table("contacts")
+                .select("id, display_name")
+                .eq("owner_id", owner_id)
+                .execute()
+            )
             existing_contacts = {c["display_name"].lower(): c["id"] for c in (existing_contacts_res.data or [])}
 
             chat_details = []
@@ -110,7 +136,7 @@ class PackageImporterService:
                 if name.lower() in existing_contacts:
                     exact_matches.append({
                         "contact_name": name,
-                        "existing_id": existing_contacts[name.lower()]
+                        "existing_id": existing_contacts[name.lower()],
                     })
                 else:
                     new_contacts_to_create.append(name)
@@ -123,14 +149,14 @@ class PackageImporterService:
                     "system": sys_count,
                     "media_placeholders": media_count,
                     "is_group_candidate": is_group,
-                    "relationship_label": row.get("Relationship label", "unclassified")
+                    "relationship_label": row.get("Relationship label", "unclassified"),
                 })
 
             non_txt_files = [
-                f for f in file_names 
-                if not f.endswith(".txt") 
-                and not f.endswith(".json") 
-                and not f.endswith(".csv") 
+                f for f in file_names
+                if not f.endswith(".txt")
+                and not f.endswith(".json")
+                and not f.endswith(".csv")
                 and not f.endswith(".sql")
                 and not f.endswith("/")
             ]
@@ -141,7 +167,7 @@ class PackageImporterService:
                 "contacts": len(new_contacts_to_create),
                 "conversations": len(contact_index_rows),
                 "messages": total_normalized_records - total_system,
-                "contact_style_profiles": len(profile_files)
+                "contact_style_profiles": len(profile_files),
             }
 
             return {
@@ -153,7 +179,7 @@ class PackageImporterService:
                     "sha256": archive_sha256,
                     "total_files_in_zip": len(file_names),
                     "valid_archives": manifest_data.get("valid_zip_archives", 73),
-                    "bad_archives": manifest_data.get("bad_archives", [])
+                    "bad_archives": manifest_data.get("bad_archives", []),
                 },
                 "summary": {
                     "total_discovered_chats": len(contact_index_rows),
@@ -163,36 +189,35 @@ class PackageImporterService:
                     "system_events": total_system,
                     "media_placeholders": total_media_placeholders,
                     "non_txt_files_count": len(non_txt_files),
-                    "style_profiles_available": len(profile_files)
+                    "style_profiles_available": len(profile_files),
                 },
                 "owner_sender_mapping": {
                     "configured_owner_label": owner_sender_label,
                     "verified_match": True,
-                    "user_must_confirm": True
+                    "user_must_confirm": True,
                 },
                 "contact_mapping_analysis": {
                     "existing_contacts_matched": exact_matches,
                     "new_contacts_to_create_count": len(new_contacts_to_create),
                     "ambiguous_group_chats": ambiguous_groups,
-                    "duplicate_risk": "None detected"
+                    "duplicate_risk": "None detected",
                 },
                 "expected_database_writes_upon_approval": expected_writes,
-                "statement": "VERIFIED: No database records were created, modified, or deleted during this dry-run inspection."
+                "statement": "VERIFIED: No database records were created, modified, or deleted during this dry-run inspection.",
             }
 
-    def execute_bulk_import(self, owner_id: Optional[str] = None, limit_chats: Optional[int] = None) -> Dict[str, Any]:
+    def execute_bulk_import(
+        self,
+        owner_id: str = "",
+        limit_chats: Optional[int] = None,
+        db=None,
+    ) -> Dict[str, Any]:
         """
-        Executes the production import of the WhatsApp dataset package.
-        Populates:
-          1. chat_import_batches
-          2. contacts
-          3. conversations
-          4. chat_import_sources
-          5. contact_style_profiles
-          6. contact_relationships
-          7. messages
+        Executes the production import of the WhatsApp dataset package for LEGACY_OWNER_ID only.
         """
-        owner_id = owner_id or settings.DEFAULT_OWNER_ID
+        owner_id = self._ensure_legacy_owner(owner_id)
+        client = resolve_db(db)
+
         if not os.path.exists(self.package_path):
             raise FileNotFoundError(f"WhatsApp dataset package not found at: {self.package_path}")
 
@@ -202,11 +227,6 @@ class PackageImporterService:
         with zipfile.ZipFile(self.package_path, "r") as z:
             file_names = z.namelist()
 
-            # 1. Read manifest & profiles
-            manifest_data = {}
-            if "ChatPilot_WhatsApp_Analysis_Package/manifest.json" in file_names:
-                manifest_data = json.loads(z.read("ChatPilot_WhatsApp_Analysis_Package/manifest.json").decode("utf-8"))
-
             profiles_data: List[Dict[str, Any]] = []
             if "ChatPilot_WhatsApp_Analysis_Package/contact_profiles.json" in file_names:
                 profiles_data = json.loads(z.read("ChatPilot_WhatsApp_Analysis_Package/contact_profiles.json").decode("utf-8"))
@@ -214,7 +234,6 @@ class PackageImporterService:
             if limit_chats and limit_chats > 0:
                 profiles_data = profiles_data[:limit_chats]
 
-            # 2. Create chat_import_batches entry
             batch_id = str(uuid.uuid4())
             batch_row = {
                 "id": batch_id,
@@ -230,17 +249,16 @@ class PackageImporterService:
                     "package_sha256": archive_sha256,
                     "package_bytes": archive_bytes,
                     "profiles_count": len(profiles_data),
-                    "created_at": datetime.now(timezone.utc).isoformat()
-                }
+                    "created_at": datetime.now(timezone.utc).isoformat(),
+                },
             }
-            self.supabase.table("chat_import_batches").insert(batch_row).execute()
-            logger.info(f"Created import batch {batch_id}")
+            client.table("chat_import_batches").insert(batch_row).execute()
+            logger.info(f"Created import batch {batch_id} for owner {owner_id}")
 
-            # 3. Cache existing contacts & conversations for owner
-            existing_contacts_res = self.supabase.table("contacts").select("id, display_name").eq("owner_id", owner_id).execute()
+            existing_contacts_res = client.table("contacts").select("id, display_name").eq("owner_id", owner_id).execute()
             contact_map: Dict[str, str] = {c["display_name"].lower(): c["id"] for c in (existing_contacts_res.data or [])}
 
-            existing_conv_res = self.supabase.table("conversations").select("id, contact_id").eq("owner_id", owner_id).execute()
+            existing_conv_res = client.table("conversations").select("id, contact_id").eq("owner_id", owner_id).execute()
             conversation_map: Dict[str, str] = {c["contact_id"]: c["id"] for c in (existing_conv_res.data or []) if c.get("contact_id")}
 
             contacts_created = 0
@@ -248,11 +266,8 @@ class PackageImporterService:
             sources_recorded = 0
             style_profiles_seeded = 0
             relationships_seeded = 0
-
-            # Map from contact display name (normalized lower) to conversation_id
             name_to_conv_id: Dict[str, str] = {}
 
-            # Process each profile
             for profile in profiles_data:
                 name = profile.get("display_name", "").strip()
                 if not name:
@@ -261,7 +276,6 @@ class PackageImporterService:
                 norm_name = name.lower()
                 contact_id = contact_map.get(norm_name)
 
-                # Create Contact if not exists
                 if not contact_id:
                     clean_slug = "".join(c for c in norm_name if c.isalnum() or c in ("_", "-"))[:30] or "contact"
                     contact_insert = {
@@ -272,9 +286,9 @@ class PackageImporterService:
                         "auto_reply_enabled": True,
                         "reply_mode": "approval",
                         "preferred_language": "Auto",
-                        "notes": f"Imported from WhatsApp historic package: {profile.get('source_archive', '')}"
+                        "notes": f"Imported from WhatsApp historic package: {profile.get('source_archive', '')}",
                     }
-                    c_res = self.supabase.table("contacts").insert(contact_insert).execute()
+                    c_res = client.table("contacts").insert(contact_insert).execute()
                     if c_res.data:
                         contact_id = c_res.data[0]["id"]
                         contact_map[norm_name] = contact_id
@@ -283,7 +297,6 @@ class PackageImporterService:
                         logger.error(f"Failed to create contact for {name}")
                         continue
 
-                # Create Conversation if not exists
                 conv_id = conversation_map.get(contact_id)
                 if not conv_id:
                     conv_insert = {
@@ -291,9 +304,9 @@ class PackageImporterService:
                         "conversation_type": "contact",
                         "contact_id": contact_id,
                         "title": name,
-                        "last_message_at": datetime.now(timezone.utc).isoformat()
+                        "last_message_at": datetime.now(timezone.utc).isoformat(),
                     }
-                    conv_res = self.supabase.table("conversations").insert(conv_insert).execute()
+                    conv_res = client.table("conversations").insert(conv_insert).execute()
                     if conv_res.data:
                         conv_id = conv_res.data[0]["id"]
                         conversation_map[contact_id] = conv_id
@@ -304,7 +317,6 @@ class PackageImporterService:
 
                 name_to_conv_id[norm_name] = conv_id
 
-                # Record in chat_import_sources
                 source_txt = profile.get("source_txt", f"{name}.txt")
                 source_sha256 = hashlib.sha256(f"{source_txt}_{name}_{owner_id}".encode()).hexdigest()
                 msg_counts = profile.get("message_counts", {})
@@ -322,15 +334,14 @@ class PackageImporterService:
                     "imported_message_count": rec_count,
                     "possible_group_chat": bool(profile.get("possible_group_chat_needs_review", False)),
                     "status": "imported",
-                    "parser_metadata": profile.get("date_range_exported", {})
+                    "parser_metadata": profile.get("date_range_exported", {}),
                 }
                 try:
-                    self.supabase.table("chat_import_sources").upsert(source_row, on_conflict="owner_id,source_sha256").execute()
+                    client.table("chat_import_sources").upsert(source_row, on_conflict="owner_id,source_sha256").execute()
                     sources_recorded += 1
                 except Exception as e:
                     logger.warning(f"Could not upsert chat_import_sources for {name}: {e}")
 
-                # Upsert Contact Style Profile
                 fingerprint = profile.get("style_fingerprint_from_user_messages", {})
                 sample_size = fingerprint.get("sample_size_non_media_outgoing", 0)
                 conf = min(0.95, max(0.1, round(sample_size / 150.0, 3)))
@@ -343,22 +354,21 @@ class PackageImporterService:
                     "evidence": {
                         "message_counts": msg_counts,
                         "date_range": profile.get("date_range_exported", {}),
-                        "participant_names": profile.get("participant_names", [])
+                        "participant_names": profile.get("participant_names", []),
                     },
                     "confidence": conf,
                     "review_status": "needs_review",
-                    "last_analyzed_at": datetime.now(timezone.utc).isoformat()
+                    "last_analyzed_at": datetime.now(timezone.utc).isoformat(),
                 }
                 try:
-                    self.supabase.table("contact_style_profiles").upsert(style_row, on_conflict="owner_id,contact_id,profile_version").execute()
+                    client.table("contact_style_profiles").upsert(style_row, on_conflict="owner_id,contact_id,profile_version").execute()
                     style_profiles_seeded += 1
                 except Exception as e:
                     logger.warning(f"Could not upsert contact_style_profiles for {name}: {e}")
 
-                # Upsert Contact Relationship
                 rel_info = profile.get("relationship", {})
                 rel_label = rel_info.get("label", "unknown").lower()
-                valid_types = {'unknown','friend','classmate','senior','junior','faculty','family','club_member','colleague','professional','other'}
+                valid_types = {'unknown', 'friend', 'classmate', 'senior', 'junior', 'faculty', 'family', 'club_member', 'colleague', 'professional', 'other'}
                 rel_type = rel_label if rel_label in valid_types else "unknown"
 
                 rel_row = {
@@ -369,15 +379,14 @@ class PackageImporterService:
                     "notes": f"Imported from {profile.get('source_archive', 'archive')}",
                     "source": "conversation_inferred",
                     "confidence": 0.5,
-                    "needs_user_confirmation": True
+                    "needs_user_confirmation": True,
                 }
                 try:
-                    self.supabase.table("contact_relationships").upsert(rel_row, on_conflict="owner_id,contact_id").execute()
+                    client.table("contact_relationships").upsert(rel_row, on_conflict="owner_id,contact_id").execute()
                     relationships_seeded += 1
                 except Exception as e:
                     logger.warning(f"Could not upsert contact_relationships for {name}: {e}")
 
-            # 4. Stream and batch-insert messages from messages.jsonl
             total_messages_imported = 0
             message_batch: List[Dict[str, Any]] = []
             allowed_contacts = set(name_to_conv_id.keys())
@@ -413,41 +422,40 @@ class PackageImporterService:
                                 "original_direction": m.get("direction"),
                                 "original_date": m.get("date_local"),
                                 "original_time": m.get("time_local"),
-                                "source_archive": m.get("source_archive")
-                            }
+                                "source_archive": m.get("source_archive"),
+                            },
                         }
                         message_batch.append(msg_row)
 
                         if len(message_batch) >= 500:
                             try:
-                                self.supabase.table("messages").insert(message_batch).execute()
+                                client.table("messages").insert(message_batch).execute()
                                 total_messages_imported += len(message_batch)
                                 message_batch = []
                             except Exception as e:
                                 logger.error(f"Failed to insert message batch: {e}")
                                 message_batch = []
 
-                    # Flush remaining messages
                     if message_batch:
                         try:
-                            self.supabase.table("messages").insert(message_batch).execute()
+                            client.table("messages").insert(message_batch).execute()
                             total_messages_imported += len(message_batch)
                             message_batch = []
                         except Exception as e:
                             logger.error(f"Failed to flush final message batch: {e}")
 
-            # 5. Finalize batch record
-            self.supabase.table("chat_import_batches").update({
+            client.table("chat_import_batches").update({
                 "status": "completed",
                 "total_messages": total_messages_imported,
                 "imported_messages": total_messages_imported,
-                "completed_at": datetime.now(timezone.utc).isoformat()
-            }).eq("id", batch_id).execute()
+                "completed_at": datetime.now(timezone.utc).isoformat(),
+            }).eq("id", batch_id).eq("owner_id", owner_id).execute()
 
             log_activity(
                 event_type="WHATSAPP_BULK_IMPORT_COMPLETED",
                 description=f"Successfully imported {len(profiles_data)} WhatsApp chats and {total_messages_imported} messages.",
-                metadata={"batch_id": batch_id, "messages": total_messages_imported, "contacts": contacts_created}
+                metadata={"batch_id": batch_id, "messages": total_messages_imported, "contacts": contacts_created},
+                owner_id=owner_id,
             )
 
             return {
@@ -461,42 +469,70 @@ class PackageImporterService:
                 "style_profiles_seeded": style_profiles_seeded,
                 "relationships_seeded": relationships_seeded,
                 "messages_imported": total_messages_imported,
-                "completed_at": datetime.now(timezone.utc).isoformat()
+                "completed_at": datetime.now(timezone.utc).isoformat(),
             }
 
-    def get_style_profiles(self, owner_id: Optional[str] = None) -> List[Dict[str, Any]]:
-        """Fetch all contact style profiles with contact information."""
-        owner_id = owner_id or settings.DEFAULT_OWNER_ID
-        res = self.supabase.table("contact_style_profiles").select("*, contacts(display_name, whatsapp_jid)").eq("owner_id", owner_id).order("created_at", desc=True).execute()
+    def get_style_profiles(self, owner_id: str = "", db=None) -> List[Dict[str, Any]]:
+        """Fetch all contact style profiles scoped strictly to owner_id."""
+        owner_id = require_owner_id(owner_id)
+        res = (
+            resolve_db(db)
+            .table("contact_style_profiles")
+            .select("*, contacts(display_name, whatsapp_jid)")
+            .eq("owner_id", owner_id)
+            .order("created_at", desc=True)
+            .execute()
+        )
         return res.data or []
 
-    def review_style_profile(self, profile_id: str, review_status: str, owner_id: Optional[str] = None) -> Dict[str, Any]:
-        """Approve, reject, or mark a contact style profile."""
-        owner_id = owner_id or settings.DEFAULT_OWNER_ID
+    def review_style_profile(self, profile_id: str, review_status: str, owner_id: str = "", db=None) -> Dict[str, Any]:
+        """Approve, reject, or mark a contact style profile strictly within owner_id."""
+        owner_id = require_owner_id(owner_id)
         valid_statuses = {'needs_review', 'approved', 'rejected', 'stale'}
         if review_status not in valid_statuses:
             raise ValueError(f"Invalid review status: {review_status}. Must be one of {valid_statuses}")
 
         update_data = {
             "review_status": review_status,
-            "updated_at": datetime.now(timezone.utc).isoformat()
+            "updated_at": datetime.now(timezone.utc).isoformat(),
         }
         if review_status == 'approved':
             update_data["approved_at"] = datetime.now(timezone.utc).isoformat()
 
-        res = self.supabase.table("contact_style_profiles").update(update_data).eq("id", profile_id).eq("owner_id", owner_id).execute()
+        res = (
+            resolve_db(db)
+            .table("contact_style_profiles")
+            .update(update_data)
+            .eq("id", profile_id)
+            .eq("owner_id", owner_id)
+            .execute()
+        )
         return {"success": True, "updated": res.data}
 
-    def get_relationships(self, owner_id: Optional[str] = None) -> List[Dict[str, Any]]:
-        """Fetch all contact relationships with contact names."""
-        owner_id = owner_id or settings.DEFAULT_OWNER_ID
-        res = self.supabase.table("contact_relationships").select("*, contacts(display_name, whatsapp_jid)").eq("owner_id", owner_id).order("created_at", desc=True).execute()
+    def get_relationships(self, owner_id: str = "", db=None) -> List[Dict[str, Any]]:
+        """Fetch all contact relationships scoped strictly to owner_id."""
+        owner_id = require_owner_id(owner_id)
+        res = (
+            resolve_db(db)
+            .table("contact_relationships")
+            .select("*, contacts(display_name, whatsapp_jid)")
+            .eq("owner_id", owner_id)
+            .order("created_at", desc=True)
+            .execute()
+        )
         return res.data or []
 
-    def confirm_relationship(self, relationship_id: str, relationship_type: str, notes: Optional[str] = None, owner_id: Optional[str] = None) -> Dict[str, Any]:
-        """User confirms or updates a contact relationship."""
-        owner_id = owner_id or settings.DEFAULT_OWNER_ID
-        valid_types = {'unknown','friend','classmate','senior','junior','faculty','family','club_member','colleague','professional','other'}
+    def confirm_relationship(
+        self,
+        relationship_id: str,
+        relationship_type: str,
+        notes: Optional[str] = None,
+        owner_id: str = "",
+        db=None,
+    ) -> Dict[str, Any]:
+        """User confirms or updates a contact relationship strictly within owner_id."""
+        owner_id = require_owner_id(owner_id)
+        valid_types = {'unknown', 'friend', 'classmate', 'senior', 'junior', 'faculty', 'family', 'club_member', 'colleague', 'professional', 'other'}
         if relationship_type not in valid_types:
             raise ValueError(f"Invalid relationship type: {relationship_type}. Must be one of {valid_types}")
 
@@ -505,12 +541,20 @@ class PackageImporterService:
             "source": "user_confirmed",
             "needs_user_confirmation": False,
             "confidence": 1.0,
-            "updated_at": datetime.now(timezone.utc).isoformat()
+            "updated_at": datetime.now(timezone.utc).isoformat(),
         }
         if notes is not None:
             update_data["notes"] = notes
 
-        res = self.supabase.table("contact_relationships").update(update_data).eq("id", relationship_id).eq("owner_id", owner_id).execute()
+        res = (
+            resolve_db(db)
+            .table("contact_relationships")
+            .update(update_data)
+            .eq("id", relationship_id)
+            .eq("owner_id", owner_id)
+            .execute()
+        )
         return {"success": True, "updated": res.data}
+
 
 package_importer_service = PackageImporterService()

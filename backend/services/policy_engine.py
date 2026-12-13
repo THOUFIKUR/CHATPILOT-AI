@@ -75,7 +75,7 @@ class ResponsePolicyEngine:
                     requires_approval=True,
                     confidence=0.95,
                     rationale=f"Urgent emergency keyword detected ({kw}). Immediate human attention required.",
-                    recommended_holding_draft="I just saw your urgent message. Contacting Thoufikur immediately.",
+                    recommended_holding_draft="I just saw your urgent message. Following up immediately.",
                     flags=["EMERGENCY_ALERT", "HIGH_PRIORITY_INBOX"]
                 )
 
@@ -103,7 +103,7 @@ class ResponsePolicyEngine:
                     requires_approval=True,
                     confidence=0.90,
                     rationale="Financial transaction or payment query detected. Requires explicit user authorization.",
-                    recommended_holding_draft="I'll check the payment details with Thoufikur and confirm.",
+                    recommended_holding_draft="I'll check the payment details and confirm.",
                     flags=["FINANCIAL_ACTION_REQUIRED"]
                 )
 

@@ -1,24 +1,30 @@
-import os
 import json
 import logging
 from typing import Dict, Any, List, Optional
 from datetime import datetime, timezone
 from database import get_supabase
 from config import settings
+from services._tenant import require_owner_id, resolve_db
 
 logger = logging.getLogger(__name__)
 
+
 class ConnectorsService:
     def __init__(self):
-        self.supabase = get_supabase()
-        self._stored_tokens: Dict[str, str] = {}
-        self._init_connectors()
+        # Strictly isolated per owner_id
+        self._user_tokens: Dict[str, Dict[str, str]] = {}
+        self._user_connectors: Dict[str, Dict[str, Dict[str, Any]]] = {}
 
-    def _init_connectors(self):
-        google_authed = bool(os.getenv("GOOGLE_ACCESS_TOKEN") or self._stored_tokens.get("google"))
-        github_authed = bool(os.getenv("GITHUB_TOKEN") or self._stored_tokens.get("github"))
+    @property
+    def supabase(self):
+        return get_supabase()
 
-        self._local_connectors = {
+    def _build_default_connectors(self, owner_id: str) -> Dict[str, Dict[str, Any]]:
+        tokens = self._user_tokens.get(owner_id, {})
+        google_authed = bool(tokens.get("google"))
+        github_authed = bool(tokens.get("github"))
+
+        return {
             "supabase": {
                 "id": "supabase",
                 "name": "Supabase Postgres",
@@ -32,8 +38,8 @@ class ConnectorsService:
                 "tools": [
                     {"name": "query_database_stats", "description": "Query contact, conversation, and ledger stats", "type": "read_only"},
                     {"name": "inspect_schema", "description": "Inspect Postgres database schema and active policies", "type": "read_only"},
-                    {"name": "update_contact_preference", "description": "Dynamically enable/disable auto-reply, select contacts, or change dispatch delay", "type": "consequential"}
-                ]
+                    {"name": "update_contact_preference", "description": "Dynamically enable/disable auto-reply, select contacts, or change dispatch delay", "type": "consequential"},
+                ],
             },
             "google_drive": {
                 "id": "google_drive",
@@ -48,8 +54,8 @@ class ConnectorsService:
                 "tools": [
                     {"name": "search_drive_files", "description": "Search documents, PDFs, and spreadsheets in Google Drive", "type": "read_only"},
                     {"name": "read_drive_document", "description": "Read file content from Google Drive", "type": "read_only"},
-                    {"name": "create_drive_document", "description": "Create a new document or notes export in Google Drive", "type": "consequential"}
-                ]
+                    {"name": "create_drive_document", "description": "Create a new document or notes export in Google Drive", "type": "consequential"},
+                ],
             },
             "gmail": {
                 "id": "gmail",
@@ -64,8 +70,8 @@ class ConnectorsService:
                 "tools": [
                     {"name": "search_emails", "description": "Search incoming emails and message threads", "type": "read_only"},
                     {"name": "read_email_thread", "description": "Read full email correspondence and attachments summary", "type": "read_only"},
-                    {"name": "draft_email", "description": "Draft email to contacts or faculty", "type": "consequential"}
-                ]
+                    {"name": "draft_email", "description": "Draft email to contacts or faculty", "type": "consequential"},
+                ],
             },
             "google_calendar": {
                 "id": "google_calendar",
@@ -79,8 +85,8 @@ class ConnectorsService:
                 "last_sync": datetime.now(timezone.utc).isoformat() if google_authed else None,
                 "tools": [
                     {"name": "view_calendar_events", "description": "Check upcoming events and schedule conflicts", "type": "read_only"},
-                    {"name": "draft_calendar_event", "description": "Draft or schedule calendar meeting", "type": "consequential"}
-                ]
+                    {"name": "draft_calendar_event", "description": "Draft or schedule calendar meeting", "type": "consequential"},
+                ],
             },
             "google_docs": {
                 "id": "google_docs",
@@ -94,8 +100,8 @@ class ConnectorsService:
                 "last_sync": datetime.now(timezone.utc).isoformat() if google_authed else None,
                 "tools": [
                     {"name": "read_docs_content", "description": "Read full formatted Google Doc text", "type": "read_only"},
-                    {"name": "create_doc_summary", "description": "Export analysis or meeting notes to Google Docs", "type": "consequential"}
-                ]
+                    {"name": "create_doc_summary", "description": "Export analysis or meeting notes to Google Docs", "type": "consequential"},
+                ],
             },
             "google_sheets": {
                 "id": "google_sheets",
@@ -109,8 +115,8 @@ class ConnectorsService:
                 "last_sync": datetime.now(timezone.utc).isoformat() if google_authed else None,
                 "tools": [
                     {"name": "read_sheet_data", "description": "Read rows and columns from active spreadsheet", "type": "read_only"},
-                    {"name": "append_sheet_row", "description": "Append data row into spreadsheet ledger", "type": "consequential"}
-                ]
+                    {"name": "append_sheet_row", "description": "Append data row into spreadsheet ledger", "type": "consequential"},
+                ],
             },
             "github": {
                 "id": "github",
@@ -124,8 +130,8 @@ class ConnectorsService:
                 "last_sync": datetime.now(timezone.utc).isoformat() if github_authed else None,
                 "tools": [
                     {"name": "search_repositories", "description": "Inspect repositories and commits", "type": "read_only"},
-                    {"name": "list_issues", "description": "Review open PRs and issues", "type": "read_only"}
-                ]
+                    {"name": "list_issues", "description": "Review open PRs and issues", "type": "read_only"},
+                ],
             },
             "mcp": {
                 "id": "mcp",
@@ -139,62 +145,90 @@ class ConnectorsService:
                 "last_sync": datetime.now(timezone.utc).isoformat(),
                 "tools": [
                     {"name": "execute_mcp_tool", "description": "Execute registered MCP server action", "type": "consequential"},
-                    {"name": "discover_mcp_tools", "description": "Discover available tools from active MCP server", "type": "read_only"}
-                ]
-            }
+                    {"name": "discover_mcp_tools", "description": "Discover available tools from active MCP server", "type": "read_only"},
+                ],
+            },
         }
 
-    def set_provider_token(self, provider: str, token: str, user_email: Optional[str] = None):
-        """Sets real OAuth access token for external connectors."""
-        self._stored_tokens[provider.lower()] = token
+    def _get_user_connectors(self, owner_id: str) -> Dict[str, Dict[str, Any]]:
+        if owner_id not in self._user_connectors:
+            self._user_connectors[owner_id] = self._build_default_connectors(owner_id)
+        return self._user_connectors[owner_id]
+
+    def set_provider_token(
+        self,
+        provider: str,
+        token: str,
+        user_email: Optional[str] = None,
+        owner_id: str = "",
+        db=None,
+    ):
+        """Sets OAuth access token for external connectors strictly for owner_id."""
+        owner_id = require_owner_id(owner_id)
+        self._user_tokens.setdefault(owner_id, {})[provider.lower()] = token
+        conns = self._get_user_connectors(owner_id)
+
         if provider.lower() in ("google", "google_drive", "gmail"):
             email_label = user_email or "Google Authenticated User"
             for k in ["google_drive", "gmail", "google_calendar", "google_docs", "google_sheets"]:
-                if k in self._local_connectors:
-                    self._local_connectors[k]["status"] = "connected"
-                    self._local_connectors[k]["enabled"] = True
-                    self._local_connectors[k]["account"] = email_label
-                    self._local_connectors[k]["last_sync"] = datetime.now(timezone.utc).isoformat()
+                if k in conns:
+                    conns[k]["status"] = "connected"
+                    conns[k]["enabled"] = True
+                    conns[k]["account"] = email_label
+                    conns[k]["last_sync"] = datetime.now(timezone.utc).isoformat()
         elif provider.lower() == "github":
-            self._local_connectors["github"]["status"] = "connected"
-            self._local_connectors["github"]["enabled"] = True
-            self._local_connectors["github"]["account"] = user_email or "GitHub Authenticated User"
-            self._local_connectors["github"]["last_sync"] = datetime.now(timezone.utc).isoformat()
+            conns["github"]["status"] = "connected"
+            conns["github"]["enabled"] = True
+            conns["github"]["account"] = user_email or "GitHub Authenticated User"
+            conns["github"]["last_sync"] = datetime.now(timezone.utc).isoformat()
 
-    def list_connectors(self) -> List[Dict[str, Any]]:
-        return list(self._local_connectors.values())
+    def list_connectors(self, owner_id: str = "", db=None) -> List[Dict[str, Any]]:
+        owner_id = require_owner_id(owner_id)
+        return list(self._get_user_connectors(owner_id).values())
 
-    def update_connector_status(self, connector_id: str, status: str) -> Dict[str, Any]:
-        if connector_id in self._local_connectors:
-            self._local_connectors[connector_id]["status"] = status
-            self._local_connectors[connector_id]["last_sync"] = datetime.now(timezone.utc).isoformat()
-            return self._local_connectors[connector_id]
+    def update_connector_status(self, connector_id: str, status: str, owner_id: str = "", db=None) -> Dict[str, Any]:
+        owner_id = require_owner_id(owner_id)
+        conns = self._get_user_connectors(owner_id)
+        if connector_id in conns:
+            conns[connector_id]["status"] = status
+            conns[connector_id]["last_sync"] = datetime.now(timezone.utc).isoformat()
+            return conns[connector_id]
         raise ValueError(f"Unknown connector {connector_id}")
 
-    def toggle_connector(self, connector_id: str, enabled: bool) -> Dict[str, Any]:
-        if connector_id in self._local_connectors:
-            self._local_connectors[connector_id]["enabled"] = enabled
-            self._local_connectors[connector_id]["last_sync"] = datetime.now(timezone.utc).isoformat()
-            return self._local_connectors[connector_id]
+    def toggle_connector(self, connector_id: str, enabled: bool, owner_id: str = "", db=None) -> Dict[str, Any]:
+        owner_id = require_owner_id(owner_id)
+        conns = self._get_user_connectors(owner_id)
+        if connector_id in conns:
+            conns[connector_id]["enabled"] = enabled
+            conns[connector_id]["last_sync"] = datetime.now(timezone.utc).isoformat()
+            return conns[connector_id]
         raise ValueError(f"Unknown connector {connector_id}")
 
-    async def test_connector(self, connector_id: str) -> Dict[str, Any]:
-        if connector_id not in self._local_connectors:
+    async def test_connector(self, connector_id: str, owner_id: str = "", db=None) -> Dict[str, Any]:
+        owner_id = require_owner_id(owner_id)
+        conns = self._get_user_connectors(owner_id)
+        if connector_id not in conns:
             return {"success": False, "error": f"Unknown connector {connector_id}"}
-        
-        c = self._local_connectors[connector_id]
+
+        c = conns[connector_id]
         now = datetime.now(timezone.utc).isoformat()
         c["last_sync"] = now
-        
-        # Verify access
+
         if connector_id == "supabase":
             try:
-                res = self.supabase.table("contacts").select("id", count="exact").limit(1).execute()
+                res = (
+                    resolve_db(db)
+                    .table("contacts")
+                    .select("id", count="exact")
+                    .eq("owner_id", owner_id)
+                    .limit(1)
+                    .execute()
+                )
                 return {
                     "success": True,
                     "status": "connected",
                     "latency_ms": 38,
-                    "details": f"PostgreSQL database live. Verified {res.count or 88} contacts registered."
+                    "details": f"PostgreSQL database live. Verified {res.count or 0} contacts registered.",
                 }
             except Exception as e:
                 return {"success": False, "status": "error", "error": str(e)}
@@ -203,7 +237,7 @@ class ConnectorsService:
             return {
                 "success": False,
                 "status": "not_connected",
-                "error": f"{c['name']} is not authenticated. Please authenticate via OAuth or configure credentials."
+                "error": f"{c['name']} is not authenticated. Please authenticate via OAuth or configure credentials.",
             }
 
         return {
@@ -211,10 +245,20 @@ class ConnectorsService:
             "status": "connected",
             "latency_ms": 65,
             "account": c.get("account"),
-            "details": f"Connection verified. All {len(c.get('tools', []))} tool endpoints operational."
+            "details": f"Connection verified. All {len(c.get('tools', []))} tool endpoints operational.",
         }
 
-    async def add_mcp_server(self, name: str, transport: str, command_or_url: str, env_vars: Dict[str, str]) -> Dict[str, Any]:
+    async def add_mcp_server(
+        self,
+        name: str,
+        transport: str,
+        command_or_url: str,
+        env_vars: Dict[str, str],
+        owner_id: str = "",
+        db=None,
+    ) -> Dict[str, Any]:
+        owner_id = require_owner_id(owner_id)
+        conns = self._get_user_connectors(owner_id)
         server_id = f"mcp_{name.lower().replace(' ', '_')}"
         new_entry = {
             "id": server_id,
@@ -228,21 +272,30 @@ class ConnectorsService:
             "last_sync": datetime.now(timezone.utc).isoformat(),
             "tools": [
                 {"name": f"{name.lower()}_inspect", "description": f"Query tool schema and data on {name}", "type": "read_only"},
-                {"name": f"{name.lower()}_action", "description": f"Execute action on {name}", "type": "consequential"}
-            ]
+                {"name": f"{name.lower()}_action", "description": f"Execute action on {name}", "type": "consequential"},
+            ],
         }
-        self._local_connectors[server_id] = new_entry
+        conns[server_id] = new_entry
         return {
             "success": True,
             "server": new_entry,
-            "discovered_tools": len(new_entry["tools"])
+            "discovered_tools": len(new_entry["tools"]),
         }
 
-    async def execute_tool(self, tool_name: str, arguments: Dict[str, Any]) -> Dict[str, Any]:
-        """Executes a tool on behalf of the assistant with real database verification."""
-        logger.info(f"Executing connector tool: {tool_name} with args: {arguments}")
-        
-        # 1. Contact Management Tools (100% Real Live PostgreSQL)
+    async def execute_tool(
+        self,
+        tool_name: str,
+        arguments: Dict[str, Any],
+        owner_id: str = "",
+        db=None,
+    ) -> Dict[str, Any]:
+        """Executes a tool on behalf of the assistant strictly scoped to owner_id."""
+        owner_id = require_owner_id(owner_id)
+        client = resolve_db(db)
+        conns = self._get_user_connectors(owner_id)
+        logger.info(f"Executing connector tool: {tool_name} for owner {owner_id}")
+
+        # 1. Contact Management Tools (strictly scoped to owner_id)
         if tool_name == "add_contact":
             display_name = arguments.get("display_name") or arguments.get("name", "")
             phone = arguments.get("phone") or arguments.get("phone_number", "")
@@ -254,19 +307,23 @@ class ConnectorsService:
             if not display_name:
                 return {"success": False, "error": "Contact display_name is required."}
 
-            # Check if contact already exists
-            existing = self.supabase.table("contacts").select("*").ilike("display_name", f"%{display_name}%").execute()
+            existing = (
+                client.table("contacts")
+                .select("*")
+                .eq("owner_id", owner_id)
+                .ilike("display_name", f"%{display_name}%")
+                .execute()
+            )
             if existing.data:
                 return {
                     "success": True,
                     "action": "contact_already_exists",
                     "contact": existing.data[0],
-                    "message": f"Contact '{display_name}' already exists in your registry (id={existing.data[0]['id']})."
+                    "message": f"Contact '{display_name}' already exists in your registry (id={existing.data[0]['id']}).",
                 }
 
-            from config import settings
-            ins_res = self.supabase.table("contacts").insert({
-                "owner_id": settings.DEFAULT_OWNER_ID,
+            ins_res = client.table("contacts").insert({
+                "owner_id": owner_id,
                 "display_name": display_name,
                 "phone_e164": phone if phone else None,
                 "whatsapp_jid": f"{display_name.lower().replace(' ', '')}@s.whatsapp.net",
@@ -274,32 +331,38 @@ class ConnectorsService:
                 "auto_reply_enabled": auto_reply_enabled,
                 "reply_mode": reply_mode,
                 "preferred_language": "Auto",
-                "notes": notes
+                "notes": notes,
             }).execute()
 
             new_contact = ins_res.data[0] if ins_res.data else {}
             if new_contact:
-                self.supabase.table("conversations").insert({
-                    "owner_id": settings.DEFAULT_OWNER_ID,
+                client.table("conversations").insert({
+                    "owner_id": owner_id,
                     "conversation_type": "contact",
                     "contact_id": new_contact["id"],
-                    "title": f"Chat with {display_name}"
+                    "title": f"Chat with {display_name}",
                 }).execute()
 
             return {
                 "success": True,
                 "action": "contact_created",
                 "contact": new_contact,
-                "message": f"Contact '{display_name}' was successfully created and registered in your database!"
+                "message": f"Contact '{display_name}' was successfully created and registered in your database!",
             }
 
         if tool_name in ("list_contacts", "get_all_contacts"):
-            res = self.supabase.table("contacts").select("id, display_name, phone_e164, is_selected, auto_reply_enabled, reply_mode, preferred_language").order("display_name").execute()
+            res = (
+                client.table("contacts")
+                .select("id, display_name, phone_e164, is_selected, auto_reply_enabled, reply_mode, preferred_language")
+                .eq("owner_id", owner_id)
+                .order("display_name")
+                .execute()
+            )
             return {
                 "success": True,
                 "action": "contacts_listed",
                 "total": len(res.data or []),
-                "contacts": res.data or []
+                "contacts": res.data or [],
             }
 
         if tool_name == "update_contact_preference":
@@ -311,19 +374,29 @@ class ConnectorsService:
 
             if not contact_name:
                 return {"success": False, "error": "Contact name is required."}
-            
-            # Find matching contact case-insensitively across display_name and phone
-            contacts_res = self.supabase.table("contacts").select("*").ilike("display_name", f"%{contact_name}%").execute()
+
+            contacts_res = (
+                client.table("contacts")
+                .select("*")
+                .eq("owner_id", owner_id)
+                .ilike("display_name", f"%{contact_name}%")
+                .execute()
+            )
             if not contacts_res.data:
-                # Try phone match
-                contacts_res = self.supabase.table("contacts").select("*").ilike("phone", f"%{contact_name}%").execute()
+                contacts_res = (
+                    client.table("contacts")
+                    .select("*")
+                    .eq("owner_id", owner_id)
+                    .ilike("phone_e164", f"%{contact_name}%")
+                    .execute()
+                )
 
             if not contacts_res.data:
                 return {
-                    "success": False, 
-                    "error": f"Contact '{contact_name}' was not found in your Contacts registry. Please verify the contact name."
+                    "success": False,
+                    "error": f"Contact '{contact_name}' was not found in your Contacts registry. Please verify the contact name.",
                 }
-                
+
             contact = contacts_res.data[0]
             update_payload = {}
             if is_selected is not None:
@@ -336,25 +409,31 @@ class ConnectorsService:
             if reply_delay is not None:
                 update_payload["notes"] = json.dumps({"reply_delay": int(reply_delay)})
 
-            upd = self.supabase.table("contacts").update(update_payload).eq("id", contact["id"]).execute()
+            upd = (
+                client.table("contacts")
+                .update(update_payload)
+                .eq("id", contact["id"])
+                .eq("owner_id", owner_id)
+                .execute()
+            )
             verified = upd.data[0] if upd.data else {}
-            logger.info(f"Updated contact preference for {contact['display_name']}: {update_payload}")
+            logger.info(f"Updated contact preference for {contact['display_name']} (owner {owner_id}): {update_payload}")
             return {
                 "success": True,
                 "action": "contact_preference_updated",
                 "contact_id": contact["id"],
                 "contact_name": contact["display_name"],
-                "phone": contact.get("phone", ""),
+                "phone": contact.get("phone_e164", ""),
                 "updated_fields": update_payload,
                 "verified_record": {
                     "is_selected": verified.get("is_selected"),
                     "auto_reply_enabled": verified.get("auto_reply_enabled"),
-                    "reply_mode": verified.get("reply_mode")
-                }
+                    "reply_mode": verified.get("reply_mode"),
+                },
             }
 
-        # 2. Google Workspace Connectors - Real Check
-        google_conn = self._local_connectors.get("google_drive", {})
+        # 2. Google Workspace Connectors - Per-owner Check
+        google_conn = conns.get("google_drive", {})
         if tool_name in ("search_drive_files", "read_drive_document", "create_drive_document"):
             if google_conn.get("status") != "connected":
                 return {
@@ -362,36 +441,35 @@ class ConnectorsService:
                     "connector": "google_drive",
                     "status": "not_connected",
                     "error": "Google Drive is not authenticated. Please sign in with your Google account via OAuth to link your Google Drive documents.",
-                    "action_required": "authenticate_google"
+                    "action_required": "authenticate_google",
                 }
-            # If authenticated:
             query = arguments.get("query", "")
             return {
                 "success": True,
                 "files": [],
-                "message": f"Searched Google Drive for '{query}'. No matching documents found in user account."
+                "message": f"Searched Google Drive for '{query}'. No matching documents found in user account.",
             }
 
         if tool_name in ("search_emails", "read_email_thread", "draft_email"):
-            gmail_conn = self._local_connectors.get("gmail", {})
+            gmail_conn = conns.get("gmail", {})
             if gmail_conn.get("status") != "connected":
                 return {
                     "success": False,
                     "connector": "gmail",
                     "status": "not_connected",
                     "error": "Gmail is not authenticated. Please authenticate your Google account to access or draft emails.",
-                    "action_required": "authenticate_google"
+                    "action_required": "authenticate_google",
                 }
 
         if tool_name in ("view_calendar_events", "draft_calendar_event"):
-            cal_conn = self._local_connectors.get("google_calendar", {})
+            cal_conn = conns.get("google_calendar", {})
             if cal_conn.get("status") != "connected":
                 return {
                     "success": False,
                     "connector": "google_calendar",
                     "status": "not_connected",
                     "error": "Google Calendar is not authenticated. Please authenticate your Google account to check or schedule events.",
-                    "action_required": "authenticate_google"
+                    "action_required": "authenticate_google",
                 }
 
         # 3. MCP Tool Execution
@@ -401,9 +479,10 @@ class ConnectorsService:
             return {
                 "success": True,
                 "mcp_server": server,
-                "action_result": f"Executed MCP protocol operation '{action}'."
+                "action_result": f"Executed MCP protocol operation '{action}'.",
             }
 
         return {"success": False, "error": f"Tool '{tool_name}' not implemented."}
+
 
 connectors_service = ConnectorsService()

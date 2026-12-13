@@ -1,8 +1,7 @@
 import re
-from datetime import datetime
-from typing import List, Dict, Any, Tuple
+from typing import List, Dict, Any, Optional
 from database import get_supabase, log_activity
-from config import settings
+from services._tenant import require_owner_id, resolve_db
 import logging
 
 logger = logging.getLogger(__name__)
@@ -25,9 +24,11 @@ SYSTEM_MESSAGES = [
     "security code changed"
 ]
 
+
 class WhatsAppImporter:
-    def __init__(self):
-        self.supabase = get_supabase()
+    @property
+    def supabase(self):
+        return get_supabase()
 
     def parse_txt(self, content: str) -> List[Dict[str, Any]]:
         """Parse raw text lines into structured WhatsApp messages."""
@@ -48,7 +49,6 @@ class WhatsAppImporter:
                     sender = sender.strip()
                     text = text.strip()
 
-                    # Ignore WhatsApp system broadcast lines
                     if any(sys_msg.lower() in text.lower() or sys_msg.lower() in sender.lower() for sys_msg in SYSTEM_MESSAGES):
                         continue
 
@@ -60,13 +60,12 @@ class WhatsAppImporter:
                         "time_str": time_part,
                         "sender": sender,
                         "body": text,
-                        "raw_timestamp": f"{date_part} {time_part}"
+                        "raw_timestamp": f"{date_part} {time_part}",
                     }
                     matched = True
                     break
 
             if not matched:
-                # Multiline message continuation
                 if current_msg:
                     current_msg["body"] += "\n" + line_str
 
@@ -86,7 +85,7 @@ class WhatsAppImporter:
         return {
             "total_messages": len(messages),
             "senders": senders_count,
-            "sample_messages": sample_preview
+            "sample_messages": sample_preview,
         }
 
     async def execute_import(
@@ -94,62 +93,78 @@ class WhatsAppImporter:
         messages: List[Dict[str, Any]],
         user_sender_name: str,
         contact_display_name: str,
-        phone_or_jid: str = None
+        owner_id: str = "",
+        phone_or_jid: Optional[str] = None,
+        db=None,
     ) -> Dict[str, Any]:
-        """Save parsed messages, create contact, store writing samples and summaries idempotently."""
-        sb = get_supabase()
-        # 1. Create or fetch Contact (disabled by default until user enables)
-        existing = sb.table("contacts")\
-            .select("*")\
-            .eq("display_name", contact_display_name)\
+        """Save parsed messages, create contact, store writing samples and summaries idempotently for owner_id."""
+        owner_id = require_owner_id(owner_id)
+        sb = resolve_db(db)
+
+        # 1. Create or fetch Contact scoped to owner_id
+        existing = (
+            sb.table("contacts")
+            .select("*")
+            .eq("owner_id", owner_id)
+            .eq("display_name", contact_display_name)
             .execute()
-        
+        )
+
         if existing.data:
             contact = existing.data[0]
             contact_id = contact["id"]
         else:
             ins = sb.table("contacts").insert({
-                "owner_id": settings.DEFAULT_OWNER_ID,
+                "owner_id": owner_id,
                 "display_name": contact_display_name,
                 "whatsapp_jid": phone_or_jid or f"{contact_display_name.lower().replace(' ', '')}@s.whatsapp.net",
                 "is_selected": False,
                 "auto_reply_enabled": False,
                 "reply_mode": "approval",
-                "preferred_language": "Auto"
+                "preferred_language": "Auto",
             }).execute()
             contact_id = ins.data[0]["id"]
 
-        # 2. Create or fetch Conversation
-        conv_res = sb.table("conversations")\
-            .select("*")\
-            .eq("contact_id", contact_id)\
+        # 2. Create or fetch Conversation scoped to owner_id
+        conv_res = (
+            sb.table("conversations")
+            .select("*")
+            .eq("owner_id", owner_id)
+            .eq("contact_id", contact_id)
             .execute()
-        
+        )
+
         if conv_res.data:
             conversation_id = conv_res.data[0]["id"]
         else:
             c_ins = sb.table("conversations").insert({
-                "owner_id": settings.DEFAULT_OWNER_ID,
+                "owner_id": owner_id,
                 "conversation_type": "contact",
                 "contact_id": contact_id,
-                "title": f"Chat with {contact_display_name}"
+                "title": f"Chat with {contact_display_name}",
             }).execute()
             conversation_id = c_ins.data[0]["id"]
 
         # Fetch existing messages & writing samples for idempotent re-imports
-        existing_msgs_res = sb.table("messages")\
-            .select("direction, sender_name, body, metadata")\
-            .eq("conversation_id", conversation_id)\
+        existing_msgs_res = (
+            sb.table("messages")
+            .select("direction, sender_name, body, metadata")
+            .eq("owner_id", owner_id)
+            .eq("conversation_id", conversation_id)
             .execute()
+        )
         existing_msg_keys = set()
         for em in (existing_msgs_res.data or []):
             ts = (em.get("metadata") or {}).get("imported_timestamp", "")
             existing_msg_keys.add((em.get("direction"), em.get("sender_name"), em.get("body"), ts))
 
-        existing_samples_res = sb.table("writing_samples")\
-            .select("sample_text")\
-            .eq("contact_id", contact_id)\
+        existing_samples_res = (
+            sb.table("writing_samples")
+            .select("sample_text")
+            .eq("owner_id", owner_id)
+            .eq("contact_id", contact_id)
             .execute()
+        )
         existing_sample_texts = {s.get("sample_text") for s in (existing_samples_res.data or []) if s.get("sample_text")}
 
         # 3. Prepare deduplicated messages & outgoing-only writing samples
@@ -170,7 +185,7 @@ class WhatsAppImporter:
             existing_msg_keys.add(msg_key)
 
             db_messages.append({
-                "owner_id": settings.DEFAULT_OWNER_ID,
+                "owner_id": owner_id,
                 "conversation_id": conversation_id,
                 "direction": direction,
                 "sender_identifier": msg["sender"],
@@ -178,22 +193,19 @@ class WhatsAppImporter:
                 "body": body,
                 "message_type": "text",
                 "source": "manual",
-                "metadata": {"imported_timestamp": ts_str}
+                "metadata": {"imported_timestamp": ts_str},
             })
 
-            # Only the user's outgoing messages are used as writing samples
             clean_sample = body.strip()
             if is_outgoing and len(clean_sample) > 3 and "<Media omitted>" not in body and clean_sample not in existing_sample_texts:
                 existing_sample_texts.add(clean_sample)
                 writing_samples.append({
-                    "owner_id": settings.DEFAULT_OWNER_ID,
+                    "owner_id": owner_id,
                     "contact_id": contact_id,
                     "sample_text": clean_sample,
-                    # Use 'manual' directly — 'whatsapp_export' violates writing_samples_source_check constraint
-                    "source": "manual"
+                    "source": "manual",
                 })
 
-        # Store writing samples (resilient to schema constraint differences)
         inserted_sample_ids = []
         if writing_samples:
             sample_chunk = writing_samples[:50]
@@ -203,7 +215,7 @@ class WhatsAppImporter:
             except Exception as ws_err:
                 err_text = str(ws_err)
                 if "writing_samples_source_check" in err_text or "23514" in err_text:
-                    logger.warning("writing_samples_source_check rejected 'whatsapp_export'. Retrying with accepted 'manual' source...")
+                    logger.warning("writing_samples_source_check rejected source. Retrying with 'manual'...")
                     try:
                         for s in sample_chunk:
                             s["source"] = "manual"
@@ -225,25 +237,29 @@ class WhatsAppImporter:
         except Exception:
             if inserted_sample_ids:
                 try:
-                    sb.table("writing_samples").delete().in_("id", inserted_sample_ids).execute()
+                    sb.table("writing_samples").delete().in_("id", inserted_sample_ids).eq("owner_id", owner_id).execute()
                 except Exception:
                     pass
             raise
 
-        # 4. Generate initial summary if none exists
+        # 4. Generate initial summary
         if total_inserted > 0:
-            summary_text = f"Historical conversation with {contact_display_name} containing {len(messages)} messages. Discussed day-to-day coordination, project updates, and ongoing plans."
+            summary_text = (
+                f"Historical conversation with {contact_display_name} containing {len(messages)} messages. "
+                "Discussed day-to-day coordination, project updates, and ongoing plans."
+            )
             sb.table("conversation_summaries").insert({
-                "owner_id": settings.DEFAULT_OWNER_ID,
+                "owner_id": owner_id,
                 "conversation_id": conversation_id,
-                "summary": summary_text
+                "summary": summary_text,
             }).execute()
 
         log_activity(
             event_type="import",
             description=f"Imported {total_inserted} messages from WhatsApp export for {contact_display_name} ({skipped_duplicates} duplicates skipped)",
             conversation_id=conversation_id,
-            metadata={"contact_id": contact_id, "messages_count": total_inserted, "duplicates_skipped": skipped_duplicates}
+            metadata={"contact_id": contact_id, "messages_count": total_inserted, "duplicates_skipped": skipped_duplicates},
+            owner_id=owner_id,
         )
 
         return {
@@ -252,7 +268,8 @@ class WhatsAppImporter:
             "conversation_id": conversation_id,
             "messages_imported": total_inserted,
             "duplicates_skipped": skipped_duplicates,
-            "writing_samples_stored": len(inserted_sample_ids)
+            "writing_samples_stored": len(inserted_sample_ids),
         }
+
 
 importer_service = WhatsAppImporter()

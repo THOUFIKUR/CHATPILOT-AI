@@ -1,44 +1,82 @@
 import json
 import logging
+import re
 import uuid
 from datetime import datetime, timezone
 from typing import List, Dict, Any, Optional
 from database import get_supabase
-from config import settings
 from services.ai_manager import ai_manager
 from services.whatsapp_retrieval_service import whatsapp_retrieval_service
+from services._tenant import require_owner_id, resolve_db
 
 logger = logging.getLogger(__name__)
 
-# Fallback in-memory store in case of transient database disconnects
-_LOCAL_SESSIONS: Dict[str, Dict[str, Any]] = {}
-_LOCAL_MESSAGES: Dict[str, List[Dict[str, Any]]] = {}
+# Fallback in-memory store isolated strictly per owner_id:
+# _LOCAL_SESSIONS[owner_id][session_id] -> session dict
+# _LOCAL_MESSAGES[owner_id][session_id] -> list of message dicts
+_LOCAL_SESSIONS: Dict[str, Dict[str, Dict[str, Any]]] = {}
+_LOCAL_MESSAGES: Dict[str, Dict[str, List[Dict[str, Any]]]] = {}
+
 
 class AssistantService:
-    def __init__(self):
-        self.supabase = get_supabase()
+    @property
+    def supabase(self):
+        return get_supabase()
 
-    def list_sessions(self, owner_id: str = settings.DEFAULT_OWNER_ID) -> List[Dict[str, Any]]:
+    def _owner_sessions(self, owner_id: str) -> Dict[str, Dict[str, Any]]:
+        return _LOCAL_SESSIONS.setdefault(owner_id, {})
+
+    def _owner_messages(self, owner_id: str) -> Dict[str, List[Dict[str, Any]]]:
+        return _LOCAL_MESSAGES.setdefault(owner_id, {})
+
+    def _verify_session_ownership(self, session_id: str, owner_id: str, client) -> Dict[str, Any]:
+        """Ensure session_id exists and belongs to owner_id; raise ValueError otherwise."""
+        try:
+            res = (
+                client.table("assistant_sessions")
+                .select("id, owner_id, title, created_at, updated_at, archived_at")
+                .eq("id", session_id)
+                .eq("owner_id", owner_id)
+                .limit(1)
+                .execute()
+            )
+            if res.data:
+                return res.data[0]
+        except Exception as e:
+            logger.error(f"DB verify_session_ownership error: {e}")
+            local_session = _LOCAL_SESSIONS.get(owner_id, {}).get(session_id)
+            if local_session and local_session.get("owner_id") == owner_id:
+                return local_session
+
+        local_session = _LOCAL_SESSIONS.get(owner_id, {}).get(session_id)
+        if local_session and local_session.get("owner_id") == owner_id:
+            return local_session
+
+        raise ValueError(f"Assistant session '{session_id}' not found for owner")
+
+    def list_sessions(self, owner_id: str = "", db=None) -> List[Dict[str, Any]]:
         """
-        Lists all active assistant chat sessions for the user,
+        Lists all active assistant chat sessions for owner_id,
         enriched with message counts and last message preview.
         """
+        owner_id = require_owner_id(owner_id)
+        client = resolve_db(db)
+
         sessions = []
         try:
-            res = self.supabase.table("assistant_sessions")\
-                .select("id, owner_id, title, created_at, updated_at, archived_at")\
-                .eq("owner_id", owner_id)\
-                .order("updated_at", desc=True)\
+            res = (
+                client.table("assistant_sessions")
+                .select("id, owner_id, title, created_at, updated_at, archived_at")
+                .eq("owner_id", owner_id)
+                .order("updated_at", desc=True)
                 .execute()
-
+            )
             if res.data:
                 sessions = res.data
         except Exception as e:
             logger.error(f"DB list_sessions error: {e}")
-            sessions = list(_LOCAL_SESSIONS.values())
+            sessions = list(_LOCAL_SESSIONS.get(owner_id, {}).values())
 
-        # Enrich sessions with real message count and snippet in a single batch query
-        enriched_sessions = []
         if not sessions:
             return []
 
@@ -46,12 +84,15 @@ class AssistantService:
         recent_by_session = {}
         counts_by_session = {}
         try:
-            m_res = self.supabase.table("assistant_session_messages")\
-                .select("id, session_id, role, content, created_at")\
-                .in_("session_id", session_ids)\
-                .order("created_at", desc=True)\
-                .limit(200)\
+            m_res = (
+                client.table("assistant_session_messages")
+                .select("id, session_id, role, content, created_at")
+                .eq("owner_id", owner_id)
+                .in_("session_id", session_ids)
+                .order("created_at", desc=True)
+                .limit(200)
                 .execute()
+            )
             for m in (m_res.data or []):
                 sid = m["session_id"]
                 counts_by_session[sid] = counts_by_session.get(sid, 0) + 1
@@ -60,23 +101,28 @@ class AssistantService:
         except Exception as e:
             logger.warning(f"Batch message fetch note: {e}")
 
+        owner_msgs = _LOCAL_MESSAGES.get(owner_id, {})
+        enriched_sessions = []
         for s in sessions:
             sid = s["id"]
-            msg_count = counts_by_session.get(sid, len(_LOCAL_MESSAGES.get(sid, [])))
+            msg_count = counts_by_session.get(sid, len(owner_msgs.get(sid, [])))
             last_snippet = recent_by_session.get(sid, "")
-            if not last_snippet and sid in _LOCAL_MESSAGES and _LOCAL_MESSAGES[sid]:
-                last_snippet = (_LOCAL_MESSAGES[sid][-1].get("content") or "")[:80]
+            if not last_snippet and sid in owner_msgs and owner_msgs[sid]:
+                last_snippet = (owner_msgs[sid][-1].get("content") or "")[:80]
 
             enriched_sessions.append({
                 **s,
                 "message_count": msg_count,
-                "last_message_preview": last_snippet
+                "last_message_preview": last_snippet,
             })
 
         return enriched_sessions
 
-    def create_session(self, title: str = "New Inquest", owner_id: str = settings.DEFAULT_OWNER_ID) -> Dict[str, Any]:
-        """Creates a new persistent assistant chat session."""
+    def create_session(self, title: str = "New Inquest", owner_id: str = "", db=None) -> Dict[str, Any]:
+        """Creates a new persistent assistant chat session for owner_id."""
+        owner_id = require_owner_id(owner_id)
+        client = resolve_db(db)
+
         session_id = str(uuid.uuid4())
         now = datetime.now(timezone.utc).isoformat()
         session_data = {
@@ -85,72 +131,101 @@ class AssistantService:
             "title": title.strip() or "New Inquest",
             "created_at": now,
             "updated_at": now,
-            "archived_at": None
+            "archived_at": None,
         }
 
         try:
-            res = self.supabase.table("assistant_sessions").insert(session_data).execute()
+            res = client.table("assistant_sessions").insert(session_data).execute()
             if res.data:
                 return {**res.data[0], "message_count": 0, "last_message_preview": ""}
         except Exception as e:
             logger.error(f"Error persisting session to database: {e}")
 
-        _LOCAL_SESSIONS[session_id] = session_data
-        _LOCAL_MESSAGES[session_id] = []
+        self._owner_sessions(owner_id)[session_id] = session_data
+        self._owner_messages(owner_id)[session_id] = []
         return {**session_data, "message_count": 0, "last_message_preview": ""}
 
-    def rename_session(self, session_id: str, new_title: str, owner_id: str = settings.DEFAULT_OWNER_ID) -> Dict[str, Any]:
-        """Renames an existing session."""
+    def rename_session(self, session_id: str, new_title: str, owner_id: str = "", db=None) -> Dict[str, Any]:
+        """Renames an existing session after verifying ownership."""
+        owner_id = require_owner_id(owner_id)
+        client = resolve_db(db)
+        self._verify_session_ownership(session_id, owner_id, client)
+
         now = datetime.now(timezone.utc).isoformat()
         clean_title = new_title.strip() or "Untitled Inquest"
         try:
-            res = self.supabase.table("assistant_sessions")\
-                .update({"title": clean_title, "updated_at": now})\
-                .eq("id", session_id)\
+            res = (
+                client.table("assistant_sessions")
+                .update({"title": clean_title, "updated_at": now})
+                .eq("id", session_id)
+                .eq("owner_id", owner_id)
                 .execute()
+            )
             if res.data:
                 return res.data[0]
         except Exception as e:
             logger.error(f"Error updating session title in DB: {e}")
 
-        if session_id in _LOCAL_SESSIONS:
-            _LOCAL_SESSIONS[session_id]["title"] = clean_title
-            _LOCAL_SESSIONS[session_id]["updated_at"] = now
-            return _LOCAL_SESSIONS[session_id]
+        owner_sessions = _LOCAL_SESSIONS.get(owner_id, {})
+        if session_id in owner_sessions:
+            owner_sessions[session_id]["title"] = clean_title
+            owner_sessions[session_id]["updated_at"] = now
+            return owner_sessions[session_id]
 
-        return {"id": session_id, "title": clean_title, "updated_at": now}
+        raise ValueError(f"Assistant session '{session_id}' not found for owner")
 
-    def delete_session(self, session_id: str, owner_id: str = settings.DEFAULT_OWNER_ID) -> Dict[str, Any]:
-        """Deletes a session and its associated messages."""
+    def delete_session(self, session_id: str, owner_id: str = "", db=None) -> Dict[str, Any]:
+        """Deletes a session and its associated messages after verifying ownership."""
+        owner_id = require_owner_id(owner_id)
+        client = resolve_db(db)
+        self._verify_session_ownership(session_id, owner_id, client)
+
         try:
-            self.supabase.table("assistant_session_messages").delete().eq("session_id", session_id).execute()
-            self.supabase.table("assistant_sessions").delete().eq("id", session_id).execute()
+            (
+                client.table("assistant_session_messages")
+                .delete()
+                .eq("session_id", session_id)
+                .eq("owner_id", owner_id)
+                .execute()
+            )
+            (
+                client.table("assistant_sessions")
+                .delete()
+                .eq("id", session_id)
+                .eq("owner_id", owner_id)
+                .execute()
+            )
         except Exception as e:
             logger.error(f"Error deleting session from DB: {e}")
 
-        _LOCAL_SESSIONS.pop(session_id, None)
-        _LOCAL_MESSAGES.pop(session_id, None)
+        _LOCAL_SESSIONS.get(owner_id, {}).pop(session_id, None)
+        _LOCAL_MESSAGES.get(owner_id, {}).pop(session_id, None)
         return {"success": True, "deleted_session_id": session_id}
 
-    def get_session_messages(self, session_id: str, owner_id: str = settings.DEFAULT_OWNER_ID) -> List[Dict[str, Any]]:
+    def get_session_messages(self, session_id: str, owner_id: str = "", db=None) -> List[Dict[str, Any]]:
         """
-        Fetches all messages for a session in chronological sequence.
-        Extracts embedded metadata and WhatsApp source cards from context_refs.
+        Fetches all messages for a session in chronological sequence after verifying ownership.
         """
+        owner_id = require_owner_id(owner_id)
+        client = resolve_db(db)
+        self._verify_session_ownership(session_id, owner_id, client)
+
         messages = []
         try:
-            res = self.supabase.table("assistant_session_messages")\
-                .select("id, owner_id, session_id, role, content, context_refs, sequence_number, created_at")\
-                .eq("session_id", session_id)\
-                .order("sequence_number", desc=False)\
+            res = (
+                client.table("assistant_session_messages")
+                .select("id, owner_id, session_id, role, content, context_refs, sequence_number, created_at")
+                .eq("session_id", session_id)
+                .eq("owner_id", owner_id)
+                .order("sequence_number", desc=False)
                 .execute()
+            )
             if res.data:
                 messages = res.data
         except Exception as e:
             logger.error(f"DB get_session_messages error: {e}")
-            messages = _LOCAL_MESSAGES.get(session_id, [])
+            messages = _LOCAL_MESSAGES.get(owner_id, {}).get(session_id, [])
 
-        # Unpack metadata and whatsapp context from context_refs
         formatted_messages = []
         for m in messages:
             ctx_refs = m.get("context_refs") or []
@@ -175,29 +250,37 @@ class AssistantService:
                 "metadata": meta,
                 "whatsapp_context": wa_ctx,
                 "sequence_number": m.get("sequence_number", 0),
-                "created_at": m.get("created_at")
+                "created_at": m.get("created_at"),
             })
 
         return formatted_messages
 
     async def chat(
-        self, 
-        session_id: str, 
-        prompt: str, 
-        context_refs: List[Dict[str, Any]] = None, 
+        self,
+        session_id: str,
+        prompt: str,
+        context_refs: List[Dict[str, Any]] = None,
         attachments: Optional[List[Dict[str, Any]]] = None,
-        owner_id: str = settings.DEFAULT_OWNER_ID
+        owner_id: str = "",
+        owner_name: str = "User",
+        db=None,
     ) -> Dict[str, Any]:
         """
-        Executes unified AI conversation with full tool routing, natural language actions,
-        WhatsApp message retrieval, attachments parsing, and external connector integration.
+        Executes unified AI conversation scoped strictly to owner_id.
         """
+        owner_id = require_owner_id(owner_id)
+        client = resolve_db(db)
+        resolved_owner_name = (owner_name or "User").strip() or "User"
+
+        # Verify session belongs to owner_id before reading/writing messages
+        self._verify_session_ownership(session_id, owner_id, client)
+
         now = datetime.now(timezone.utc).isoformat()
         context_refs = context_refs or []
         attachments = attachments or []
 
         # 1. Fetch previous session history
-        history_msgs = self.get_session_messages(session_id, owner_id)
+        history_msgs = self.get_session_messages(session_id, owner_id=owner_id, db=client)
 
         # 2. Record User Message
         user_msg_id = str(uuid.uuid4())
@@ -210,25 +293,23 @@ class AssistantService:
             "content": prompt,
             "context_refs": context_refs,
             "sequence_number": user_seq,
-            "created_at": now
+            "created_at": now,
         }
 
         try:
-            self.supabase.table("assistant_session_messages").insert(user_msg).execute()
+            client.table("assistant_session_messages").insert(user_msg).execute()
         except Exception as e:
             logger.error(f"Error persisting user message: {e}")
-            if session_id not in _LOCAL_MESSAGES:
-                _LOCAL_MESSAGES[session_id] = []
-            _LOCAL_MESSAGES[session_id].append(user_msg)
+            self._owner_messages(owner_id).setdefault(session_id, []).append(user_msg)
 
-        # 3. Process Attachments (Images, WhatsApp .txt, Documents)
+        # 3. Process Attachments
         attachment_context_text = ""
         for att in attachments:
             fname = att.get("name", "file")
             ftype = att.get("type", "").lower()
             content = att.get("content", "")
 
-            if "whatsapp" in fname.lower() or fname.endswith(".txt") and (" - " in content or ":" in content):
+            if "whatsapp" in fname.lower() or (fname.endswith(".txt") and (" - " in content or ":" in content)):
                 lines = [l.strip() for l in content.splitlines() if l.strip()]
                 msg_count = len(lines)
                 sample = "\n".join(lines[:10])
@@ -250,16 +331,18 @@ class AssistantService:
                     f"{content[:2000]}\n"
                 )
 
-        # 4. Natural Language Tool & Connector Action Routing
+        # 4. Natural Language Tool & Connector Action Routing (strictly owner-scoped)
         from services.connectors_service import connectors_service
         lower_prompt = prompt.lower()
         tool_execution_result = None
         tool_action_name = None
 
-        # A0: Add or Register New Contact
         if any(w in lower_prompt for w in ["add contact", "create contact", "new contact", "register contact", "save contact"]):
-            import re
-            name_m = re.search(r"(?:contact|add|create|new|register)\s+([A-Za-z0-9_\u0600-\u06FF\s]+?)(?:\s+(?:with|phone|number)|\s*$)", prompt, re.IGNORECASE)
+            name_m = re.search(
+                r"(?:contact|add|create|new|register)\s+([A-Za-z0-9_\u0600-\u06FF\s]+?)(?:\s+(?:with|phone|number)|\s*$)",
+                prompt,
+                re.IGNORECASE,
+            )
             t_name = name_m.group(1).strip() if name_m else ""
             t_name = re.sub(r"^(contact|new|add|create)\s+", "", t_name, flags=re.I).strip()
             phone_m = re.search(r"(\+?\d[\d\s\-]{8,15}\d)", prompt)
@@ -273,15 +356,16 @@ class AssistantService:
                         "phone": t_phone,
                         "auto_reply_enabled": True,
                         "is_selected": True,
-                        "reply_mode": "approval"
-                    }
+                        "reply_mode": "approval",
+                    },
+                    owner_id=owner_id,
+                    db=client,
                 )
 
-        # A: Contact management actions (Dynamic across all contacts in database)
         elif any(w in lower_prompt for w in ["auto reply", "auto-reply", "autoreply", "select", "disable", "enable", "turn on", "turn off"]):
             all_c = []
             try:
-                c_res = self.supabase.table("contacts").select("id, display_name, phone").execute()
+                c_res = client.table("contacts").select("id, display_name, phone_e164").eq("owner_id", owner_id).execute()
                 all_c = c_res.data or []
             except Exception:
                 pass
@@ -293,17 +377,11 @@ class AssistantService:
                     target_contact = c["display_name"]
                     break
 
-            if not target_contact:
-                if "parveen" in lower_prompt or "مومياء" in lower_prompt:
-                    target_contact = "Parveen"
-                elif "afiza" in lower_prompt:
-                    target_contact = "Afiza"
-
             if target_contact:
                 is_disable = any(w in lower_prompt for w in ["disable", "turn off", "stop", "remove"])
                 should_auto = not is_disable
                 should_select = not is_disable
-                
+
                 tool_action_name = "update_contact_preference"
                 tool_execution_result = await connectors_service.execute_tool(
                     "update_contact_preference",
@@ -311,46 +389,55 @@ class AssistantService:
                         "contact_name": target_contact,
                         "is_selected": should_select,
                         "auto_reply_enabled": should_auto,
-                        "reply_mode": "automatic" if should_auto else "approval"
-                    }
+                        "reply_mode": "automatic" if should_auto else "approval",
+                    },
+                    owner_id=owner_id,
+                    db=client,
                 )
 
-        # B: Google Drive actions
         elif any(w in lower_prompt for w in ["drive", "find document", "find file", "search files"]):
             tool_action_name = "search_drive_files"
             tool_execution_result = await connectors_service.execute_tool(
                 "search_drive_files",
-                {"query": "project"}
+                {"query": "project"},
+                owner_id=owner_id,
+                db=client,
             )
 
-        # C: Gmail actions
         elif any(w in lower_prompt for w in ["gmail", "email", "mail", "inbox"]):
             if "draft" in lower_prompt:
                 tool_action_name = "draft_email"
                 tool_execution_result = await connectors_service.execute_tool(
                     "draft_email",
-                    {"to": "faculty@svce.ac.in", "subject": "AVNL Industrial Internship", "body": "Respected Faculty,\nI am writing to express my interest in the AVNL Internship program."}
+                    {"to": "", "subject": "Draft Email", "body": ""},
+                    owner_id=owner_id,
+                    db=client,
                 )
             else:
                 tool_action_name = "search_emails"
                 tool_execution_result = await connectors_service.execute_tool(
                     "search_emails",
-                    {"query": "internship"}
+                    {"query": "recent"},
+                    owner_id=owner_id,
+                    db=client,
                 )
 
-        # D: Calendar actions
         elif any(w in lower_prompt for w in ["calendar", "schedule", "events", "meeting tomorrow"]):
             tool_action_name = "view_calendar_events"
             tool_execution_result = await connectors_service.execute_tool(
                 "view_calendar_events",
-                {}
+                {},
+                owner_id=owner_id,
+                db=client,
             )
 
         # 5. Retrieve WhatsApp Historical Records if relevant
         retrieval_result = whatsapp_retrieval_service.detect_intent_and_retrieve(
             prompt=prompt,
             context_refs=context_refs,
-            owner_id=owner_id
+            owner_id=owner_id,
+            owner_name=resolved_owner_name,
+            db=client,
         )
 
         whatsapp_evidence_text = ""
@@ -363,19 +450,24 @@ class AssistantService:
                 "intent": retrieval_result.get("intent"),
                 "latest_outgoing": retrieval_result.get("latest_outgoing"),
                 "latest_incoming": retrieval_result.get("latest_incoming"),
-                "messages": retrieval_result.get("messages", [])
+                "messages": retrieval_result.get("messages", []),
             }
 
-        # 6. Live Database Statistics & Contact Registry Context
+        # 6. Live Database Statistics & Contact Registry Context (strictly owner-scoped)
         db_stats_text = ""
         try:
-            c_res = self.supabase.table("contacts").select("id, display_name, is_selected, auto_reply_enabled, reply_mode, preferred_language").execute()
+            c_res = (
+                client.table("contacts")
+                .select("id, display_name, is_selected, auto_reply_enabled, reply_mode, preferred_language")
+                .eq("owner_id", owner_id)
+                .execute()
+            )
             if c_res.data:
                 all_contacts = c_res.data
                 total_cnt = len(all_contacts)
-                selected_contacts = [c['display_name'] for c in all_contacts if c.get('is_selected')]
-                auto_reply_contacts = [c['display_name'] for c in all_contacts if c.get('auto_reply_enabled')]
-                sample_names = [c['display_name'] for c in all_contacts[:20]]
+                selected_contacts = [c["display_name"] for c in all_contacts if c.get("is_selected")]
+                auto_reply_contacts = [c["display_name"] for c in all_contacts if c.get("auto_reply_enabled")]
+                sample_names = [c["display_name"] for c in all_contacts[:20]]
                 db_stats_text = (
                     f"DATABASE & CONTACT REGISTRY:\n"
                     f"- Total Contacts in Database: {total_cnt}\n"
@@ -386,14 +478,16 @@ class AssistantService:
         except Exception as e:
             logger.error(f"Error compiling db stats for assistant: {e}")
 
-        # Live Real-time Activity Logs & Recent Auto-Replies
         recent_activity_text = ""
         try:
-            act_res = self.supabase.table("activity_logs")\
-                .select("created_at, event_type, description")\
-                .order("created_at", desc=True)\
-                .limit(10)\
+            act_res = (
+                client.table("activity_logs")
+                .select("created_at, event_type, description")
+                .eq("owner_id", owner_id)
+                .order("created_at", desc=True)
+                .limit(10)
                 .execute()
+            )
             if act_res.data:
                 act_lines = [f"[{a.get('created_at', '')[:19]}] {a.get('event_type')}: {a.get('description')}" for a in act_res.data]
                 recent_activity_text = "LIVE ACTIVITY LOGS (RECENT EVENTS & MESSAGES):\n" + "\n".join(act_lines) + "\n"
@@ -402,11 +496,14 @@ class AssistantService:
 
         recent_replies_text = ""
         try:
-            rep_res = self.supabase.table("reply_drafts")\
-                .select("created_at, draft_text, status")\
-                .order("created_at", desc=True)\
-                .limit(5)\
+            rep_res = (
+                client.table("reply_drafts")
+                .select("created_at, draft_text, status")
+                .eq("owner_id", owner_id)
+                .order("created_at", desc=True)
+                .limit(5)
                 .execute()
+            )
             if rep_res.data:
                 rep_lines = [f"[{r.get('created_at', '')[:19]}] Reply: '{r.get('draft_text')}' | Status: {r.get('status')}" for r in rep_res.data]
                 recent_replies_text = "RECENT AUTO-REPLIES & GENERATED RESPONSES:\n" + "\n".join(rep_lines) + "\n"
@@ -419,7 +516,7 @@ class AssistantService:
 
         # 7. Compile Live System Instructions
         system_instructions = (
-            "You are ChatPilot Assistant, the private executive AI Co-Pilot for Thoufikur Rahaman.\n"
+            f"You are ChatPilot Assistant, the private executive AI Co-Pilot for {resolved_owner_name}.\n"
             "You are a capable general-purpose assistant that directly controls ChatPilot's database, connected applications (Google Drive, Gmail, Google Calendar, GitHub, MCP), and WhatsApp archives.\n\n"
             f"{db_stats_text}\n"
             f"{recent_activity_text}\n"
@@ -429,35 +526,34 @@ class AssistantService:
             f"{whatsapp_evidence_text}\n\n"
             "CAPABILITIES & INSTRUCTIONS:\n"
             "1. You HAVE real-time access to live WhatsApp activity, contact management, and the database. You CAN add new contacts, view all registered contacts, update auto-reply rules, and inspect conversations.\n"
-            "2. You HAVE real execution access. When the user requests contact additions (e.g. 'add contact Kishore') or preference updates (e.g. 'make Parveen auto reply'), report the verified changes from the tool execution result above.\n"
+            "2. You HAVE real execution access. When the user requests contact additions (e.g. 'add contact Kishore') or preference updates, report the verified changes from the tool execution result above.\n"
             "3. When answering about Google Drive, Gmail, Calendar, or GitHub, use the verified connector data provided above.\n"
             "4. If an attachment is present (such as a WhatsApp .txt export or document), analyze its content thoroughly and summarize or offer import ratification.\n"
             "5. For WhatsApp queries, quote exact timestamps and verified messages from the archive.\n"
             "6. Answer naturally, authoritatively, and concisely in clean Markdown with code blocks or bullets where helpful."
         )
 
-        # 5. Build conversation turns for AI context
         dialogue_messages = []
         for m in history_msgs[-6:]:
             dialogue_messages.append({
                 "role": m.get("role", "user"),
-                "content": m.get("content", "")
+                "content": m.get("content", ""),
             })
         dialogue_messages.append({"role": "user", "content": prompt})
 
-        # 6. Generate AI response via AI Manager
         try:
             ai_response = await ai_manager.generate_response(
                 messages=dialogue_messages,
                 system_prompt=system_instructions,
-                max_tokens=500
+                max_tokens=500,
+                owner_id=owner_id,
+                db=client,
             )
             reply_content = ai_response.get("content", "I reviewed the available conversation records.")
             provider_used = ai_response.get("provider", "groq")
             latency_ms = ai_response.get("latency_ms", 0)
         except Exception as ai_err:
             logger.warning(f"AI Manager generation note: {ai_err}")
-            # Build resilient fallback response from live system data
             if tool_execution_result:
                 reply_content = f"Action processed successfully: {tool_action_name}.\n\nDetails: {json.dumps(tool_execution_result, indent=2)}"
             elif recent_activity_text:
@@ -468,27 +564,25 @@ class AssistantService:
             latency_ms = 45
             ai_response = {"content": reply_content, "provider": provider_used, "model": "rule_engine", "latency_ms": latency_ms}
 
-        # 7. Construct contextual references including metadata and whatsapp evidence
         combined_refs = list(context_refs)
         combined_refs.append({
             "ref_type": "ai_metadata",
             "metadata": {
                 "provider": provider_used,
                 "model": ai_response.get("model", ""),
-                "latency_ms": latency_ms
-            }
+                "latency_ms": latency_ms,
+            },
         })
 
         if whatsapp_context_payload:
             combined_refs.append({
                 "ref_type": "whatsapp_evidence",
-                "whatsapp_context": whatsapp_context_payload
+                "whatsapp_context": whatsapp_context_payload,
             })
 
         assistant_msg_id = str(uuid.uuid4())
         assistant_seq = user_seq + 1
 
-        # Database-safe payload (NO non-existent columns)
         db_assistant_msg = {
             "id": assistant_msg_id,
             "owner_id": owner_id,
@@ -497,30 +591,27 @@ class AssistantService:
             "content": reply_content,
             "context_refs": combined_refs,
             "sequence_number": assistant_seq,
-            "created_at": datetime.now(timezone.utc).isoformat()
+            "created_at": datetime.now(timezone.utc).isoformat(),
         }
 
         try:
-            self.supabase.table("assistant_session_messages").insert(db_assistant_msg).execute()
-            self.supabase.table("assistant_sessions").update({
+            client.table("assistant_session_messages").insert(db_assistant_msg).execute()
+            client.table("assistant_sessions").update({
                 "updated_at": datetime.now(timezone.utc).isoformat()
-            }).eq("id", session_id).execute()
+            }).eq("id", session_id).eq("owner_id", owner_id).execute()
         except Exception as e:
             logger.error(f"Error persisting assistant message: {e}")
-            if session_id not in _LOCAL_MESSAGES:
-                _LOCAL_MESSAGES[session_id] = []
-            _LOCAL_MESSAGES[session_id].append(db_assistant_msg)
-            if session_id in _LOCAL_SESSIONS:
-                _LOCAL_SESSIONS[session_id]["updated_at"] = datetime.now(timezone.utc).isoformat()
+            self._owner_messages(owner_id).setdefault(session_id, []).append(db_assistant_msg)
+            owner_sessions = _LOCAL_SESSIONS.get(owner_id, {})
+            if session_id in owner_sessions:
+                owner_sessions[session_id]["updated_at"] = datetime.now(timezone.utc).isoformat()
 
-        # Update session title automatically if this is the first exchange
         if len(history_msgs) == 0:
             suggested_title = prompt.strip()[:40]
             if len(prompt.strip()) > 40:
                 suggested_title += "..."
-            self.rename_session(session_id, suggested_title, owner_id)
+            self.rename_session(session_id, suggested_title, owner_id=owner_id, db=client)
 
-        # Return full client response
         return {
             "id": assistant_msg_id,
             "session_id": session_id,
@@ -530,11 +621,12 @@ class AssistantService:
             "metadata": {
                 "provider": provider_used,
                 "model": ai_response.get("model", ""),
-                "latency_ms": latency_ms
+                "latency_ms": latency_ms,
             },
             "whatsapp_context": whatsapp_context_payload,
             "sequence_number": assistant_seq,
-            "created_at": db_assistant_msg["created_at"]
+            "created_at": db_assistant_msg["created_at"],
         }
+
 
 assistant_service = AssistantService()

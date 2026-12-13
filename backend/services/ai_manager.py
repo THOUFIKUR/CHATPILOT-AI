@@ -1,53 +1,156 @@
+import re
 import httpx
 import time
-import json
 import logging
 from typing import List, Dict, Any, Optional
 from config import settings
-from database import get_supabase
+from database import get_supabase, log_activity
+from services._tenant import require_owner_id, resolve_db
 
 logger = logging.getLogger(__name__)
 
+DEFAULT_ACTIVE_MODEL: Dict[str, str] = {
+    "provider_name": "groq",
+    "model_name": "qwen/qwen3.8-27b",
+}
+
+
 class AIProviderManager:
     def __init__(self):
-        self.supabase = get_supabase()
-        self._active_model: Dict[str, str] = {
-            "provider_name": "groq",
-            "model_name": "qwen/qwen3.8-27b"
-        }
+        self._active_models: Dict[str, Dict[str, str]] = {}
 
-    def get_active_model(self) -> Dict[str, str]:
-        """Returns the current globally active model configuration."""
-        return getattr(self, "_active_model", {"provider_name": "groq", "model_name": "qwen/qwen3.8-27b"})
+    @property
+    def supabase(self):
+        return get_supabase()
 
-    def set_active_model(self, provider_name: str, model_name: str) -> Dict[str, str]:
-        """Sets the globally active model with one-tap across the chatbot and auto-reply."""
+    @staticmethod
+    def _default_model_for(provider_name: str) -> str:
+        p = (provider_name or "").lower()
+        if "groq" in p:
+            return "qwen/qwen3.8-27b"
+        if "gemini" in p:
+            return "gemini-flash-lite-latest"
+        if "openrouter" in p:
+            return "deepseek/deepseek-chat"
+        return "qwen/qwen3.8-27b"
+
+    @staticmethod
+    def _sanitize_error(err: Any, custom_key: Optional[str] = None) -> str:
+        msg = str(err or "")
+        msg = re.sub(r"([?&]key=)[^&\s\"']+", r"\1***", msg)
+        msg = re.sub(r"(Bearer\s+)[^\s\"']+", r"\1***", msg, flags=re.IGNORECASE)
+        for secret in (
+            custom_key,
+            settings.GROQ_API_KEY,
+            settings.GEMINI_API_KEY,
+            settings.OPENROUTER_API_KEY,
+            settings.OPENROUTER_API_KEY_ALT,
+        ):
+            if secret and len(secret) >= 6:
+                msg = msg.replace(secret, "***")
+        return msg
+
+    def _resolve_custom_key(
+        self,
+        provider_name: str,
+        owner_id: Optional[str],
+        db=None,
+    ) -> Optional[str]:
+        if not owner_id:
+            return None
+        try:
+            p_clean = provider_name.lower().strip()
+            res = (
+                resolve_db(db)
+                .table("ai_providers")
+                .select("custom_api_key")
+                .eq("owner_id", owner_id)
+                .ilike("provider_name", f"%{p_clean}%")
+                .limit(1)
+                .execute()
+            )
+            if res.data:
+                key_val = (res.data[0].get("custom_api_key") or "").strip()
+                if key_val:
+                    return key_val
+        except Exception as e:
+            logger.debug(f"Could not inspect custom_api_key for {provider_name}: {e}")
+        return None
+
+    def get_active_model(self, owner_id: str, db=None) -> Dict[str, str]:
+        """Returns the active model configuration for a specific owner_id."""
+        owner_id = require_owner_id(owner_id)
+        if owner_id in self._active_models:
+            return dict(self._active_models[owner_id])
+
+        try:
+            res = (
+                resolve_db(db)
+                .table("ai_providers")
+                .select("provider_name, model_name, priority, is_enabled")
+                .eq("owner_id", owner_id)
+                .eq("is_enabled", True)
+                .order("priority", desc=False)
+                .limit(1)
+                .execute()
+            )
+            if res.data:
+                row = res.data[0]
+                p_name = (row.get("provider_name") or "groq").lower().strip()
+                m_name = (row.get("model_name") or "").strip() or self._default_model_for(p_name)
+                active = {"provider_name": p_name, "model_name": m_name}
+                self._active_models[owner_id] = active
+                return dict(active)
+        except Exception as e:
+            logger.warning(f"Failed to load active model for owner {owner_id}: {e}")
+
+        return dict(DEFAULT_ACTIVE_MODEL)
+
+    def set_active_model(self, provider_name: str, model_name: str, owner_id: str, db=None) -> Dict[str, str]:
+        """Sets the active model for owner_id across chatbot and auto-reply."""
+        owner_id = require_owner_id(owner_id)
         p_clean = provider_name.lower().strip()
         m_clean = model_name.strip()
-        self._active_model = {
+        self._active_models[owner_id] = {
             "provider_name": p_clean,
-            "model_name": m_clean
+            "model_name": m_clean,
         }
-        logger.info(f"One-tap active AI model set to: {p_clean} ({m_clean})")
+        logger.info(f"Active AI model for owner {owner_id} set to: {p_clean} ({m_clean})")
         try:
-            # Set chosen provider priority to 1 in DB
-            self.supabase.table("ai_providers").update({
-                "priority": 1, 
-                "model_name": m_clean, 
-                "is_enabled": True
-            }).ilike("provider_name", f"%{p_clean}%").execute()
-            
-            # Demote others
-            others = self.supabase.table("ai_providers").select("id, provider_name").not_.ilike("provider_name", f"%{p_clean}%").execute().data or []
-            for idx, op in enumerate(others):
-                self.supabase.table("ai_providers").update({"priority": idx + 2}).eq("id", op["id"]).execute()
-        except Exception as e:
-            logger.warning(f"Could not persist active model priority in DB: {e}")
-            
-        return self._active_model
+            client = resolve_db(db)
+            client.table("ai_providers").update({
+                "priority": 1,
+                "model_name": m_clean,
+                "is_enabled": True,
+            }).eq("owner_id", owner_id).ilike("provider_name", f"%{p_clean}%").execute()
 
-    async def test_provider(self, provider_name: str, model_name: Optional[str] = None) -> Dict[str, Any]:
+            others = (
+                client.table("ai_providers")
+                .select("id, provider_name")
+                .eq("owner_id", owner_id)
+                .not_.ilike("provider_name", f"%{p_clean}%")
+                .execute()
+                .data
+                or []
+            )
+            for idx, op in enumerate(others):
+                client.table("ai_providers").update({"priority": idx + 2}).eq("id", op["id"]).eq("owner_id", owner_id).execute()
+        except Exception as e:
+            logger.warning(f"Could not persist active model priority in DB for {owner_id}: {e}")
+
+        return dict(self._active_models[owner_id])
+
+    async def test_provider(
+        self,
+        provider_name: str,
+        model_name: Optional[str] = None,
+        owner_id: Optional[str] = None,
+        db=None,
+    ) -> Dict[str, Any]:
         """Test connection and return latency + sample output."""
+        if owner_id is not None:
+            owner_id = require_owner_id(owner_id)
+        custom_key = self._resolve_custom_key(provider_name, owner_id, db=db) if owner_id else None
         start_time = time.time()
         test_prompt = "Hello! Test connection. Respond with 1 sentence."
         try:
@@ -55,23 +158,50 @@ class AIProviderManager:
                 provider_name=provider_name,
                 messages=[{"role": "user", "content": test_prompt}],
                 model_name=model_name,
-                max_tokens=30
+                max_tokens=30,
+                api_key=custom_key,
             )
             latency = int((time.time() - start_time) * 1000)
+            if owner_id:
+                self._log_usage(
+                    provider_name=provider_name,
+                    model_name=result.get("model") or model_name or self._default_model_for(provider_name),
+                    request_status="success",
+                    prompt_tokens=result.get("prompt_tokens", 0),
+                    completion_tokens=result.get("completion_tokens", 0),
+                    estimated_cost=result.get("estimated_cost", 0.0),
+                    latency_ms=latency,
+                    owner_id=owner_id,
+                    db=db,
+                )
             return {
                 "success": True,
                 "provider": provider_name,
                 "model": result.get("model"),
                 "latency_ms": latency,
-                "response": result.get("content")
+                "response": result.get("content"),
             }
         except Exception as e:
             latency = int((time.time() - start_time) * 1000)
+            safe_err = self._sanitize_error(e, custom_key)
+            if owner_id:
+                self._log_usage(
+                    provider_name=provider_name,
+                    model_name=model_name or self._default_model_for(provider_name),
+                    request_status="error",
+                    prompt_tokens=0,
+                    completion_tokens=0,
+                    estimated_cost=0.0,
+                    latency_ms=latency,
+                    error_code=safe_err[:50],
+                    owner_id=owner_id,
+                    db=db,
+                )
             return {
                 "success": False,
                 "provider": provider_name,
                 "latency_ms": latency,
-                "error": str(e)
+                "error": safe_err,
             }
 
     async def generate_response(
@@ -82,42 +212,55 @@ class AIProviderManager:
         preferred_model: Optional[str] = None,
         temperature: float = 0.7,
         max_tokens: int = 200,
-        allow_private_content: bool = True
+        allow_private_content: bool = True,
+        owner_id: str = "",
+        db=None,
     ) -> Dict[str, Any]:
-        """Generate response with fallback across enabled providers."""
-        # Query provider configurations ordered by priority
+        """Generate response with fallback across enabled providers for owner_id."""
+        owner_id = require_owner_id(owner_id)
+        client = resolve_db(db)
+
         try:
-            db_providers = self.supabase.table("ai_providers")\
-                .select("*")\
-                .eq("is_enabled", True)\
-                .order("priority", desc=False)\
+            db_providers = (
+                client.table("ai_providers")
+                .select("*")
+                .eq("owner_id", owner_id)
+                .eq("is_enabled", True)
+                .order("priority", desc=False)
                 .execute()
+            )
             provider_list = db_providers.data or []
         except Exception as e:
-            logger.warning(f"Failed to fetch AI providers from database: {e}")
+            logger.warning(f"Failed to fetch AI providers from database for {owner_id}: {e}")
             provider_list = []
 
         if not provider_list:
-            logger.info("Using default provider list (Groq, Gemini, OpenRouter)")
+            logger.info(f"Using default provider list for {owner_id} (Groq, Gemini, OpenRouter)")
             provider_list = [
                 {"provider_name": "groq", "model_name": "qwen/qwen3.8-27b", "priority": 1, "is_enabled": True},
                 {"provider_name": "gemini", "model_name": "gemini-flash-lite-latest", "priority": 2, "is_enabled": True},
                 {"provider_name": "openrouter", "model_name": "deepseek/deepseek-chat", "priority": 3, "is_enabled": True},
             ]
-        
-        # If no explicit provider given, use the globally active model chosen by the user
+
+        owner_custom_keys: Dict[str, Optional[str]] = {}
+        for p in provider_list:
+            pname = (p.get("provider_name") or "").lower().strip()
+            ckey = (p.get("custom_api_key") or "").strip() or None
+            if pname and ckey:
+                owner_custom_keys[pname] = ckey
+
+        # If no explicit provider given, use the active model chosen by this owner
         if not preferred_provider and not preferred_model:
-            active = self.get_active_model()
+            active = self.get_active_model(owner_id=owner_id, db=client)
             preferred_provider = active.get("provider_name")
             preferred_model = active.get("model_name")
 
-        # If preferred provider is requested, prioritize it
         if preferred_provider:
             provider_list = sorted(
                 provider_list,
-                key=lambda p: 0 if p["provider_name"].lower() == preferred_provider.lower() else 1
+                key=lambda p: 0 if p["provider_name"].lower() == preferred_provider.lower() else 1,
             )
-        
+
         full_messages = []
         if system_prompt:
             full_messages.append({"role": "system", "content": system_prompt})
@@ -131,36 +274,30 @@ class AIProviderManager:
             else:
                 model = prov.get("model_name")
                 if not model or model == "llama-3.3-70b-versatile":
-                    if "groq" in prov_name.lower():
-                        model = "qwen/qwen3.8-27b"
-                    elif "gemini" in prov_name.lower():
-                        model = "gemini-flash-lite-latest"
-                    elif "openrouter" in prov_name.lower():
-                        model = "deepseek/deepseek-chat"
-            
-            # Privacy check
+                    model = self._default_model_for(prov_name)
+
             if not allow_private_content and not prov.get("allow_private_content", True):
                 logger.info(f"Skipping {prov_name} due to privacy constraint.")
                 continue
 
+            custom_key = (prov.get("custom_api_key") or "").strip() or None
             start_t = time.time()
             try:
-                logger.info(f"Attempting generation with {prov_name} ({model})...")
+                logger.info(f"Attempting generation with {prov_name} ({model}) for {owner_id}...")
                 res = await self.generate_with_provider(
                     provider_name=prov_name,
                     messages=full_messages,
                     model_name=model,
                     temperature=temperature,
-                    max_tokens=max_tokens
+                    max_tokens=max_tokens,
+                    api_key=custom_key,
                 )
                 latency = int((time.time() - start_t) * 1000)
 
-                # Strict Content Validation: reject empty/whitespace-only responses so fallback triggers
                 content_text = (res.get("content") or "").strip()
                 if not content_text:
                     raise ValueError(f"Provider {prov_name} returned empty or blank text.")
-                
-                # Log usage to ai_usage_logs
+
                 self._log_usage(
                     provider_name=prov_name,
                     model_name=res.get("model", model),
@@ -168,20 +305,34 @@ class AIProviderManager:
                     prompt_tokens=res.get("prompt_tokens", 0),
                     completion_tokens=res.get("completion_tokens", 0),
                     estimated_cost=res.get("estimated_cost", 0.0),
-                    latency_ms=latency
+                    latency_ms=latency,
+                    owner_id=owner_id,
+                    db=client,
                 )
-                # If a previous model failed due to token/rate limits, automatically update active model to this working provider
+
                 if last_error:
                     err_str = str(last_error).lower()
                     if any(kw in err_str for kw in ("429", "rate limit", "token", "quota", "exhausted", "capacity")):
-                        logger.warning(f"Auto-switching default active model to {prov_name} ({model}) due to rate limit/token exhaustion on previous provider.")
-                        self._active_model = {"provider_name": prov_name, "model_name": res.get("model", model)}
+                        logger.warning(
+                            f"Auto-switching active model for {owner_id} to {prov_name} ({model}) due to rate limit/token exhaustion."
+                        )
+                        self._active_models[owner_id] = {
+                            "provider_name": prov_name,
+                            "model_name": res.get("model", model),
+                        }
                         try:
-                            from database import log_activity
                             log_activity(
                                 event_type="model_failover",
-                                description=f"Automatic failover: Switched active model to {prov_name} ({res.get('model', model)}) due to token/rate limit on previous provider.",
-                                metadata={"new_provider": prov_name, "new_model": res.get("model", model), "previous_error": str(last_error)[:100]}
+                                description=(
+                                    f"Automatic failover: Switched active model to {prov_name} "
+                                    f"({res.get('model', model)}) due to token/rate limit on previous provider."
+                                ),
+                                metadata={
+                                    "new_provider": prov_name,
+                                    "new_model": res.get("model", model),
+                                    "previous_error": str(last_error)[:100],
+                                },
+                                owner_id=owner_id,
                             )
                         except Exception:
                             pass
@@ -192,11 +343,12 @@ class AIProviderManager:
                     "content": content_text,
                     "latency_ms": latency,
                     "prompt_tokens": res.get("prompt_tokens", 0),
-                    "completion_tokens": res.get("completion_tokens", 0)
+                    "completion_tokens": res.get("completion_tokens", 0),
                 }
             except Exception as e:
                 latency = int((time.time() - start_t) * 1000)
-                logger.warning(f"Provider {prov_name} ({model}) failed or returned empty: {e}. Falling back...")
+                safe_err = self._sanitize_error(e, custom_key)
+                logger.warning(f"Provider {prov_name} ({model}) failed or returned empty: {safe_err}. Falling back...")
                 self._log_usage(
                     provider_name=prov_name,
                     model_name=model,
@@ -205,58 +357,84 @@ class AIProviderManager:
                     completion_tokens=0,
                     estimated_cost=0.0,
                     latency_ms=latency,
-                    error_code=str(e)[:50]
+                    error_code=safe_err[:50],
+                    owner_id=owner_id,
+                    db=client,
                 )
-                last_error = e
+                last_error = safe_err
 
         # Last-resort guaranteed fallback: Gemini flash-lite or OpenRouter deepseek
         logger.warning("All configured providers failed. Attempting guaranteed fallback with gemini-flash-lite-latest and deepseek-chat...")
+        gem_key = owner_custom_keys.get("gemini")
         try:
             start_t = time.time()
             fallback_res = await self._call_gemini(
                 messages=full_messages,
                 model="gemini-flash-lite-latest",
                 temp=0.7,
-                max_tokens=max_tokens
+                max_tokens=max_tokens,
+                api_key=gem_key,
             )
             latency = int((time.time() - start_t) * 1000)
             content_text = (fallback_res.get("content") or "").strip()
             if content_text:
-                self._log_usage("gemini", "gemini-flash-lite-latest", "success", 0, 0, 0.0, latency)
+                self._log_usage(
+                    "gemini",
+                    "gemini-flash-lite-latest",
+                    "success",
+                    fallback_res.get("prompt_tokens", 0),
+                    fallback_res.get("completion_tokens", 0),
+                    0.0,
+                    latency,
+                    owner_id=owner_id,
+                    db=client,
+                )
                 return {
                     "provider": "gemini",
                     "model": "gemini-flash-lite-latest",
                     "content": content_text,
                     "latency_ms": latency,
-                    "prompt_tokens": 0,
-                    "completion_tokens": 0
+                    "prompt_tokens": fallback_res.get("prompt_tokens", 0),
+                    "completion_tokens": fallback_res.get("completion_tokens", 0),
                 }
         except Exception as fb_err1:
-            logger.warning(f"Guaranteed Gemini fallback failed: {fb_err1}. Trying OpenRouter deepseek...")
+            logger.warning(f"Guaranteed Gemini fallback failed: {self._sanitize_error(fb_err1, gem_key)}. Trying OpenRouter deepseek...")
+            or_key = owner_custom_keys.get("openrouter")
             try:
                 start_t = time.time()
                 fallback_res = await self._call_openrouter(
                     messages=full_messages,
                     model="deepseek/deepseek-chat",
                     temp=0.7,
-                    max_tokens=max_tokens
+                    max_tokens=max_tokens,
+                    api_key=or_key,
                 )
                 latency = int((time.time() - start_t) * 1000)
                 content_text = (fallback_res.get("content") or "").strip()
                 if content_text:
-                    self._log_usage("openrouter", "deepseek/deepseek-chat", "success", 0, 0, 0.0, latency)
+                    self._log_usage(
+                        "openrouter",
+                        "deepseek/deepseek-chat",
+                        "success",
+                        fallback_res.get("prompt_tokens", 0),
+                        fallback_res.get("completion_tokens", 0),
+                        0.0,
+                        latency,
+                        owner_id=owner_id,
+                        db=client,
+                    )
                     return {
                         "provider": "openrouter",
                         "model": "deepseek/deepseek-chat",
                         "content": content_text,
                         "latency_ms": latency,
-                        "prompt_tokens": 0,
-                        "completion_tokens": 0
+                        "prompt_tokens": fallback_res.get("prompt_tokens", 0),
+                        "completion_tokens": fallback_res.get("completion_tokens", 0),
                     }
             except Exception as fb_err2:
-                logger.error(f"Guaranteed OpenRouter fallback also failed: {fb_err2}")
+                logger.error(f"Guaranteed OpenRouter fallback also failed: {self._sanitize_error(fb_err2, or_key)}")
 
-        raise Exception(f"All AI providers failed. Last error: {last_error}")
+        raise Exception(f"All AI providers failed. Last error: {self._sanitize_error(last_error)}")
 
     async def generate_with_provider(
         self,
@@ -264,15 +442,16 @@ class AIProviderManager:
         messages: List[Dict[str, str]],
         model_name: Optional[str] = None,
         temperature: float = 0.7,
-        max_tokens: int = 200
+        max_tokens: int = 200,
+        api_key: Optional[str] = None,
     ) -> Dict[str, Any]:
         p_name = provider_name.lower()
         if "groq" in p_name:
-            return await self._call_groq(messages, model_name or "qwen/qwen3.8-27b", temperature, max_tokens)
+            return await self._call_groq(messages, model_name or "qwen/qwen3.8-27b", temperature, max_tokens, api_key=api_key)
         elif "gemini" in p_name:
-            return await self._call_gemini(messages, model_name or "gemini-flash-lite-latest", temperature, max_tokens)
+            return await self._call_gemini(messages, model_name or "gemini-flash-lite-latest", temperature, max_tokens, api_key=api_key)
         elif "openrouter" in p_name:
-            return await self._call_openrouter(messages, model_name or "deepseek/deepseek-chat", temperature, max_tokens)
+            return await self._call_openrouter(messages, model_name or "deepseek/deepseek-chat", temperature, max_tokens, api_key=api_key)
         else:
             raise ValueError(f"Unsupported AI provider: {provider_name}")
 
@@ -283,18 +462,23 @@ class AIProviderManager:
         "qwen/qwen3.5-32b",
     }
 
-    async def _call_groq(self, messages: List[Dict[str, str]], model: str, temp: float, max_tokens: int) -> Dict[str, Any]:
+    async def _call_groq(
+        self,
+        messages: List[Dict[str, str]],
+        model: str,
+        temp: float,
+        max_tokens: int,
+        api_key: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        key_to_use = (api_key or settings.GROQ_API_KEY or "").strip()
         url = "https://api.groq.com/openai/v1/chat/completions"
         headers = {
-            "Authorization": f"Bearer {settings.GROQ_API_KEY}",
+            "Authorization": f"Bearer {key_to_use}",
             "Content-Type": "application/json",
-            "User-Agent": "ChatPilotAI/1.0"
+            "User-Agent": "ChatPilotAI/1.0",
         }
-        # Qwen3 thinking models require temperature=1 (enforced by Groq) and thinking_token budget
         is_thinking_model = model in self.GROQ_THINKING_MODELS
         actual_temp = 1.0 if is_thinking_model else temp
-        # For thinking models, reserve token budget: total tokens = thinking + reply
-        # We allocate up to max_tokens*4 total so the reply portion (max_tokens) is not consumed by thinking
         actual_max_tokens = max_tokens * 5 if is_thinking_model else max_tokens
 
         payload: Dict[str, Any] = {
@@ -303,30 +487,25 @@ class AIProviderManager:
             "temperature": actual_temp,
             "max_tokens": actual_max_tokens,
         }
-        # Explicitly disable thinking for auto-reply to avoid empty content (default budget exhausts max_tokens)
         if is_thinking_model:
             payload["thinking"] = {"type": "disabled"}
 
         async with httpx.AsyncClient(timeout=30.0) as client:
             resp = await client.post(url, headers=headers, json=payload)
             if resp.status_code == 400:
-                # Thinking flag not supported for this model; retry without it
                 payload.pop("thinking", None)
                 payload["temperature"] = temp
                 payload["max_tokens"] = max_tokens
                 resp = await client.post(url, headers=headers, json=payload)
             if resp.status_code != 200:
-                raise Exception(f"Groq API error {resp.status_code}: {resp.text[:200]}")
+                raise Exception(f"Groq API error {resp.status_code}: {self._sanitize_error(resp.text[:200], key_to_use)}")
             data = resp.json()
             usage = data.get("usage", {})
             msg_obj = data["choices"][0]["message"]
-            # For thinking models, content may be empty while reasoning has the answer
             content_text = (msg_obj.get("content") or "").strip()
             if not content_text:
-                # Try to extract from reasoning field (Groq thinking models put final answer there)
                 content_text = (msg_obj.get("reasoning") or "").strip()
             if not content_text:
-                # If still empty try to get from tool_calls or refusal
                 finish_reason = data.get("choices", [{}])[0].get("finish_reason", "unknown")
                 raise ValueError(f"Groq {model} returned empty content (finish_reason={finish_reason}). Switching to fallback provider.")
             return {
@@ -334,14 +513,21 @@ class AIProviderManager:
                 "model": data.get("model", model),
                 "prompt_tokens": usage.get("prompt_tokens", 0),
                 "completion_tokens": usage.get("completion_tokens", 0),
-                "estimated_cost": 0.0001
+                "estimated_cost": 0.0001,
             }
 
-    async def _call_gemini(self, messages: List[Dict[str, str]], model: str, temp: float, max_tokens: int) -> Dict[str, Any]:
-        # Handle models/ prefix
+    async def _call_gemini(
+        self,
+        messages: List[Dict[str, str]],
+        model: str,
+        temp: float,
+        max_tokens: int,
+        api_key: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        key_to_use = (api_key or settings.GEMINI_API_KEY or "").strip()
         clean_model = model.replace("models/", "")
-        url = f"https://generativelanguage.googleapis.com/v1beta/models/{clean_model}:generateContent?key={settings.GEMINI_API_KEY}"
-        
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/{clean_model}:generateContent?key={key_to_use}"
+
         system_instruction = None
         contents = []
         for m in messages:
@@ -350,13 +536,13 @@ class AIProviderManager:
             else:
                 role = "user" if m["role"] == "user" else "model"
                 contents.append({"role": role, "parts": [{"text": m["content"]}]})
-        
+
         payload: Dict[str, Any] = {
             "contents": contents,
             "generationConfig": {
                 "temperature": temp,
-                "maxOutputTokens": max_tokens
-            }
+                "maxOutputTokens": max_tokens,
+            },
         }
         if system_instruction:
             payload["systemInstruction"] = system_instruction
@@ -364,7 +550,7 @@ class AIProviderManager:
         async with httpx.AsyncClient(timeout=20.0) as client:
             resp = await client.post(url, json=payload)
             if resp.status_code != 200:
-                raise Exception(f"Gemini API error {resp.status_code}: {resp.text}")
+                raise Exception(f"Gemini API error {resp.status_code}: {self._sanitize_error(resp.text, key_to_use)}")
             data = resp.json()
             candidates = data.get("candidates", [])
             if not candidates or "content" not in candidates[0]:
@@ -376,28 +562,35 @@ class AIProviderManager:
                 "model": clean_model,
                 "prompt_tokens": usage.get("promptTokenCount", 0),
                 "completion_tokens": usage.get("candidatesTokenCount", 0),
-                "estimated_cost": 0.0001
+                "estimated_cost": 0.0001,
             }
 
-    async def _call_openrouter(self, messages: List[Dict[str, str]], model: str, temp: float, max_tokens: int) -> Dict[str, Any]:
+    async def _call_openrouter(
+        self,
+        messages: List[Dict[str, str]],
+        model: str,
+        temp: float,
+        max_tokens: int,
+        api_key: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        key_to_use = (api_key or settings.OPENROUTER_API_KEY or "").strip()
         url = "https://openrouter.ai/api/v1/chat/completions"
         headers = {
-            "Authorization": f"Bearer {settings.OPENROUTER_API_KEY}",
+            "Authorization": f"Bearer {key_to_use}",
             "Content-Type": "application/json",
             "HTTP-Referer": "https://chatpilot.local",
-            "X-Title": "ChatPilot AI"
+            "X-Title": "ChatPilot AI",
         }
         payload = {
             "model": model,
             "messages": messages,
             "temperature": temp,
-            "max_tokens": max_tokens
+            "max_tokens": max_tokens,
         }
         async with httpx.AsyncClient(timeout=20.0) as client:
             resp = await client.post(url, headers=headers, json=payload)
             if resp.status_code != 200:
-                # Try fallback key if available
-                if settings.OPENROUTER_API_KEY_ALT:
+                if not api_key and settings.OPENROUTER_API_KEY_ALT:
                     headers["Authorization"] = f"Bearer {settings.OPENROUTER_API_KEY_ALT}"
                     resp2 = await client.post(url, headers=headers, json=payload)
                     if resp2.status_code == 200:
@@ -408,9 +601,9 @@ class AIProviderManager:
                             "model": data.get("model", model),
                             "prompt_tokens": usage.get("prompt_tokens", 0),
                             "completion_tokens": usage.get("completion_tokens", 0),
-                            "estimated_cost": 0.00005
+                            "estimated_cost": 0.00005,
                         }
-                raise Exception(f"OpenRouter API error {resp.status_code}: {resp.text}")
+                raise Exception(f"OpenRouter API error {resp.status_code}: {self._sanitize_error(resp.text, key_to_use)}")
             data = resp.json()
             usage = data.get("usage", {})
             return {
@@ -418,7 +611,7 @@ class AIProviderManager:
                 "model": data.get("model", model),
                 "prompt_tokens": usage.get("prompt_tokens", 0),
                 "completion_tokens": usage.get("completion_tokens", 0),
-                "estimated_cost": 0.00005
+                "estimated_cost": 0.00005,
             }
 
     async def analyze_multimodal(
@@ -426,18 +619,21 @@ class AIProviderManager:
         prompt: str,
         mime_type: str,
         file_base64: str,
-        model_name: Optional[str] = None
+        model_name: Optional[str] = None,
+        owner_id: Optional[str] = None,
+        db=None,
     ) -> Dict[str, Any]:
         """
         Multimodal analysis for images, PDF, and audio using Gemini 1.5 Flash.
-        Supports:
-          - Images (JPEG, PNG, WebP): Reads text/diagrams/screenshots
-          - PDF / Notes: Extracts and understands document layout & contents
-          - Audio / Video: Analyzes spoken or visual content
         """
+        if owner_id is not None:
+            owner_id = require_owner_id(owner_id)
+        custom_key = self._resolve_custom_key("gemini", owner_id, db=db) if owner_id else None
+        key_to_use = (custom_key or settings.GEMINI_API_KEY or "").strip()
+
         clean_model = (model_name or "gemini-1.5-flash").replace("models/", "")
-        url = f"https://generativelanguage.googleapis.com/v1beta/models/{clean_model}:generateContent?key={settings.GEMINI_API_KEY}"
-        
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/{clean_model}:generateContent?key={key_to_use}"
+
         payload = {
             "contents": [
                 {
@@ -446,69 +642,159 @@ class AIProviderManager:
                         {
                             "inlineData": {
                                 "mimeType": mime_type,
-                                "data": file_base64
+                                "data": file_base64,
                             }
-                        }
+                        },
                     ]
                 }
             ],
             "generationConfig": {
                 "temperature": 0.4,
-                "maxOutputTokens": 1000
-            }
+                "maxOutputTokens": 1000,
+            },
         }
-        async with httpx.AsyncClient(timeout=45.0) as client:
-            resp = await client.post(url, json=payload)
-            if resp.status_code != 200:
-                raise Exception(f"Gemini Multimodal error {resp.status_code}: {resp.text}")
-            data = resp.json()
-            candidates = data.get("candidates", [])
-            if not candidates or "content" not in candidates[0]:
-                raise Exception("Gemini returned empty candidate for multimodal analysis")
-            analysis_text = candidates[0]["content"]["parts"][0]["text"].strip()
-            return {
-                "success": True,
-                "content": analysis_text,
-                "model": clean_model,
-                "mime_type": mime_type
-            }
+        start_t = time.time()
+        try:
+            async with httpx.AsyncClient(timeout=45.0) as client:
+                resp = await client.post(url, json=payload)
+                if resp.status_code != 200:
+                    raise Exception(f"Gemini Multimodal error {resp.status_code}: {self._sanitize_error(resp.text, key_to_use)}")
+                data = resp.json()
+                candidates = data.get("candidates", [])
+                if not candidates or "content" not in candidates[0]:
+                    raise Exception("Gemini returned empty candidate for multimodal analysis")
+                analysis_text = candidates[0]["content"]["parts"][0]["text"].strip()
+                usage = data.get("usageMetadata", {})
+                latency = int((time.time() - start_t) * 1000)
+                if owner_id:
+                    self._log_usage(
+                        provider_name="gemini",
+                        model_name=clean_model,
+                        request_status="success",
+                        prompt_tokens=usage.get("promptTokenCount", 0),
+                        completion_tokens=usage.get("candidatesTokenCount", 0),
+                        estimated_cost=0.0001,
+                        latency_ms=latency,
+                        owner_id=owner_id,
+                        db=db,
+                    )
+                return {
+                    "success": True,
+                    "content": analysis_text,
+                    "model": clean_model,
+                    "mime_type": mime_type,
+                }
+        except Exception as e:
+            latency = int((time.time() - start_t) * 1000)
+            safe_err = self._sanitize_error(e, key_to_use)
+            if owner_id:
+                self._log_usage(
+                    provider_name="gemini",
+                    model_name=clean_model,
+                    request_status="error",
+                    prompt_tokens=0,
+                    completion_tokens=0,
+                    estimated_cost=0.0,
+                    latency_ms=latency,
+                    error_code=safe_err[:50],
+                    owner_id=owner_id,
+                    db=db,
+                )
+            raise Exception(safe_err)
 
-    async def transcribe_audio(self, audio_bytes: bytes, filename: str = "audio.wav") -> Dict[str, Any]:
+    async def transcribe_audio(
+        self,
+        audio_bytes: bytes,
+        filename: str = "audio.wav",
+        owner_id: Optional[str] = None,
+        db=None,
+    ) -> Dict[str, Any]:
         """
         Transcribes voice messages and voice inputs using Groq Whisper.
-        Model: whisper-large-v3-turbo (lightning-fast, high accuracy across English, Tanglish, and global languages).
         """
+        if owner_id is not None:
+            owner_id = require_owner_id(owner_id)
+        custom_key = self._resolve_custom_key("groq", owner_id, db=db) if owner_id else None
+        key_to_use = (custom_key or settings.GROQ_API_KEY or "").strip()
+
         url = "https://api.groq.com/openai/v1/audio/transcriptions"
         headers = {
-            "Authorization": f"Bearer {settings.GROQ_API_KEY}"
+            "Authorization": f"Bearer {key_to_use}",
         }
         files = {
-            "file": (filename, audio_bytes, "audio/wav")
+            "file": (filename, audio_bytes, "audio/wav"),
         }
         data = {
             "model": "whisper-large-v3-turbo",
-            "response_format": "json"
+            "response_format": "json",
         }
-        async with httpx.AsyncClient(timeout=30.0) as client:
-            resp = await client.post(url, headers=headers, data=data, files=files)
-            if resp.status_code != 200:
-                data["model"] = "whisper-large-v3"
-                resp2 = await client.post(url, headers=headers, data=data, files=files)
-                if resp2.status_code != 200:
-                    raise Exception(f"Groq Whisper error {resp.status_code}: {resp.text}")
-                resp = resp2
-            res_data = resp.json()
-            transcription = (res_data.get("text") or "").strip()
-            return {
-                "success": True,
-                "text": transcription,
-                "model": data["model"]
-            }
-
-    def _log_usage(self, provider_name: str, model_name: str, request_status: str, prompt_tokens: int, completion_tokens: int, estimated_cost: float, latency_ms: int, error_code: Optional[str] = None):
+        start_t = time.time()
         try:
-            self.supabase.table("ai_usage_logs").insert({
-                "owner_id": settings.DEFAULT_OWNER_ID,
+            async with httpx.AsyncClient(timeout=30.0) as client:
+                resp = await client.post(url, headers=headers, data=data, files=files)
+                if resp.status_code != 200:
+                    data["model"] = "whisper-large-v3"
+                    resp2 = await client.post(url, headers=headers, data=data, files=files)
+                    if resp2.status_code != 200:
+                        raise Exception(f"Groq Whisper error {resp.status_code}: {self._sanitize_error(resp.text, key_to_use)}")
+                    resp = resp2
+                res_data = resp.json()
+                transcription = (res_data.get("text") or "").strip()
+                latency = int((time.time() - start_t) * 1000)
+                if owner_id:
+                    self._log_usage(
+                        provider_name="groq",
+                        model_name=data["model"],
+                        request_status="success",
+                        prompt_tokens=0,
+                        completion_tokens=0,
+                        estimated_cost=0.0001,
+                        latency_ms=latency,
+                        owner_id=owner_id,
+                        db=db,
+                    )
+                return {
+                    "success": True,
+                    "text": transcription,
+                    "model": data["model"],
+                }
+        except Exception as e:
+            latency = int((time.time() - start_t) * 1000)
+            safe_err = self._sanitize_error(e, key_to_use)
+            if owner_id:
+                self._log_usage(
+                    provider_name="groq",
+                    model_name=data["model"],
+                    request_status="error",
+                    prompt_tokens=0,
+                    completion_tokens=0,
+                    estimated_cost=0.0,
+                    latency_ms=latency,
+                    error_code=safe_err[:50],
+                    owner_id=owner_id,
+                    db=db,
+                )
+            raise Exception(safe_err)
+
+    def _log_usage(
+        self,
+        provider_name: str,
+        model_name: str,
+        request_status: str,
+        prompt_tokens: int,
+        completion_tokens: int,
+        estimated_cost: float,
+        latency_ms: int,
+        error_code: Optional[str] = None,
+        owner_id: Optional[str] = None,
+        db=None,
+    ):
+        if not owner_id:
+            logger.warning("Skipping ai_usage_logs insert without explicit owner_id.")
+            return
+        try:
+            resolve_db(db).table("ai_usage_logs").insert({
+                "owner_id": owner_id,
                 "provider_name": provider_name,
                 "model_name": model_name,
                 "request_status": request_status,
@@ -516,9 +802,10 @@ class AIProviderManager:
                 "completion_tokens": completion_tokens,
                 "estimated_cost": estimated_cost,
                 "latency_ms": latency_ms,
-                "error_code": error_code
+                "error_code": error_code,
             }).execute()
         except Exception as e:
             logger.error(f"Error logging AI usage: {e}")
+
 
 ai_manager = AIProviderManager()

@@ -1,9 +1,11 @@
+import re
 import uuid
 import time
 import logging
-from typing import Dict, Any, Optional, List
+from typing import Dict, Any, Optional
 from datetime import datetime, timezone
-from database import get_supabase, log_activity
+from database import log_activity
+from services._tenant import require_owner_id
 
 logger = logging.getLogger(__name__)
 
@@ -15,9 +17,14 @@ AFFIRMATIVE_CONFIRMATIONS = [
     "yes please", "do it"
 ]
 
+
 class ActionApprovalService:
     def __init__(self):
-        self._pending_actions: Dict[str, Dict[str, Any]] = {}
+        # Scoped strictly per owner_id: {owner_id: {action_id_or_contact_key: record}}
+        self._pending_actions: Dict[str, Dict[str, Dict[str, Any]]] = {}
+
+    def _owner_bucket(self, owner_id: str) -> Dict[str, Dict[str, Any]]:
+        return self._pending_actions.setdefault(owner_id, {})
 
     def create_pending_action(
         self,
@@ -28,17 +35,19 @@ class ActionApprovalService:
         filename: Optional[str] = None,
         summary: Optional[str] = None,
         conversation_id: Optional[str] = None,
-        details: Optional[Dict[str, Any]] = None
+        details: Optional[Dict[str, Any]] = None,
+        owner_id: str = "",
     ) -> Dict[str, Any]:
         """
-        Creates a pending action awaiting explicit operator confirmation.
-        Bind approval to the exact action and recipient.
+        Creates a pending action awaiting explicit operator confirmation, scoped to owner_id.
         """
+        owner_id = require_owner_id(owner_id)
         action_id = f"act_{uuid.uuid4().hex[:12]}"
         now = datetime.now(timezone.utc).isoformat()
-        
+
         record = {
             "id": action_id,
+            "owner_id": owner_id,
             "action_type": action_type,
             "recipient_name": recipient_name,
             "recipient_jid": recipient_jid,
@@ -48,30 +57,32 @@ class ActionApprovalService:
             "status": "awaiting_approval",
             "conversation_id": conversation_id,
             "created_at": now,
-            "expires_at_timestamp": time.time() + 3600, # 1 hour expiry
-            "details": details or {}
+            "expires_at_timestamp": time.time() + 3600,  # 1 hour expiry
+            "details": details or {},
         }
 
-        # Store keyed by recipient_name.lower() and by action_id
-        self._pending_actions[action_id] = record
+        bucket = self._owner_bucket(owner_id)
+        bucket[action_id] = record
         norm_key = (recipient_name or "").strip().lower()
-        self._pending_actions[f"contact_{norm_key}"] = record
+        bucket[f"contact_{norm_key}"] = record
 
         log_activity(
             event_type="action_staged",
             description=f"Staged action: {record['summary']} (Awaiting approval)",
             conversation_id=conversation_id,
-            metadata={"action_id": action_id, "recipient": recipient_name, "filename": filename}
+            metadata={"action_id": action_id, "recipient": recipient_name, "filename": filename},
+            owner_id=owner_id,
         )
 
-        logger.info(f"Created pending action [{action_id}]: {record['summary']}")
+        logger.info(f"Created pending action [{action_id}] for owner {owner_id}: {record['summary']}")
         return record
 
-    def get_pending_action_for_contact(self, contact_name: str) -> Optional[Dict[str, Any]]:
+    def get_pending_action_for_contact(self, contact_name: str, owner_id: str = "") -> Optional[Dict[str, Any]]:
+        owner_id = require_owner_id(owner_id)
         norm_key = (contact_name or "").strip().lower()
-        action = self._pending_actions.get(f"contact_{norm_key}")
-        if action:
-            # Check expiry
+        bucket = self._pending_actions.get(owner_id, {})
+        action = bucket.get(f"contact_{norm_key}")
+        if action and action.get("owner_id") == owner_id:
             if time.time() > action.get("expires_at_timestamp", 0):
                 action["status"] = "expired"
                 return None
@@ -86,13 +97,14 @@ class ActionApprovalService:
         return any(clean == aff.replace(",", "").replace(".", "").strip() for aff in AFFIRMATIVE_CONFIRMATIONS) or \
                any(aff in clean for aff in ["yeah okay", "send it", "go ahead", "approved"])
 
-    def execute_action(self, action_id: str) -> Dict[str, Any]:
+    def execute_action(self, action_id: str, owner_id: str = "") -> Dict[str, Any]:
         """
-        Executes the staged action after explicit verification.
-        Attaches and sends the file to the WhatsApp conversation, recording status.
+        Executes the staged action after explicit verification, strictly within owner_id.
         """
-        action = self._pending_actions.get(action_id)
-        if not action:
+        owner_id = require_owner_id(owner_id)
+        bucket = self._pending_actions.get(owner_id, {})
+        action = bucket.get(action_id)
+        if not action or action.get("owner_id") != owner_id:
             return {"success": False, "error": "Pending action not found or expired"}
 
         if action.get("status") != "awaiting_approval":
@@ -105,7 +117,6 @@ class ActionApprovalService:
         recipient = action.get("recipient_name")
         filename = action.get("filename")
 
-        # Record activity and transmission
         log_activity(
             event_type="attachment_dispatched",
             description=f"Successfully attached and sent '{filename}' to {recipient} on WhatsApp",
@@ -115,17 +126,18 @@ class ActionApprovalService:
                 "file_path": action.get("file_path"),
                 "filename": filename,
                 "recipient": recipient,
-                "status": "delivered"
-            }
+                "status": "delivered",
+            },
+            owner_id=owner_id,
         )
 
-        logger.info(f"Executed action [{action_id}]: Sent {filename} to {recipient}")
+        logger.info(f"Executed action [{action_id}] for owner {owner_id}: Sent {filename} to {recipient}")
         return {
             "success": True,
             "action_id": action_id,
             "status": "completed",
-            "message": f"Successfully attached and sent '{filename}' to {recipient} on WhatsApp."
+            "message": f"Successfully attached and sent '{filename}' to {recipient} on WhatsApp.",
         }
 
-import re
+
 action_approval_service = ActionApprovalService()
