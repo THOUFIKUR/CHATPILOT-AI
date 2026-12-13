@@ -41,18 +41,27 @@ export async function fetchApi<T = any>(endpoint: string, options: RequestInit =
   if (!response.ok) {
     const errorText = await response.text();
     let detailMsg = errorText;
+    let detailObj: any = null;
     try {
       const parsed = JSON.parse(errorText);
       if (parsed.detail) {
-        detailMsg = typeof parsed.detail === 'string'
-          ? parsed.detail
-          : (parsed.detail.message || JSON.stringify(parsed.detail));
+        if (typeof parsed.detail === 'string') {
+          detailMsg = parsed.detail;
+        } else {
+          detailObj = parsed.detail;
+          detailMsg = parsed.detail.message || JSON.stringify(parsed.detail);
+        }
       }
     } catch {}
     
     // Check for single active device session revocation
     if (response.status === 401 && detailMsg === "session_revoked_by_another_device") {
       window.dispatchEvent(new CustomEvent("chatpilot:session_revoked"));
+    }
+
+    // Check for Free-tier quota limit reached (402/429)
+    if ((response.status === 402 || response.status === 429) && detailObj?.code === 'FREE_LIMIT_REACHED') {
+      window.dispatchEvent(new CustomEvent("chatpilot:limit_reached", { detail: detailObj }));
     }
 
     throw new Error(detailMsg || `API Error ${response.status}`);

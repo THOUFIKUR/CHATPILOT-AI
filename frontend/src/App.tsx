@@ -9,10 +9,14 @@ import { AiProvidersView } from './views/AiProvidersView';
 import { ReplyInboxView } from './views/ReplyInboxView';
 import { ActivityView } from './views/ActivityView';
 import { SettingsView } from './views/SettingsView';
+import { PremiumView } from './views/PremiumView';
+import { HelpCenterView } from './views/HelpCenterView';
 import { AuthView } from './views/AuthView';
 import { SplashScreen } from './components/SplashScreen';
 import { ImporterModal } from './components/ImporterModal';
 import { SecretIndicator } from './components/SecretIndicator';
+import { UpgradeModal, type QuotaLimitInfo } from './components/UpgradeModal';
+import { TutorialVideoModal } from './components/TutorialVideoModal';
 import { api } from './lib/api';
 import {
   supabase,
@@ -41,6 +45,10 @@ export function App() {
   const [pendingCount, setPendingCount] = useState(0);
   const [isImporterOpen, setIsImporterOpen] = useState(false);
   const [isMobileDrawerOpen, setIsMobileDrawerOpen] = useState(false);
+  const [upgradeLimitInfo, setUpgradeLimitInfo] = useState<QuotaLimitInfo | null>(null);
+  const [isUpgradeModalOpen, setIsUpgradeModalOpen] = useState(false);
+  const [isTutorialOpen, setIsTutorialOpen] = useState(false);
+  const checkedTutorialForUserRef = useRef<string | null>(null);
 
   const lastUserIdRef = useRef<string | null>(null);
   const pairedUserIdRef = useRef<string | null>(null);
@@ -254,6 +262,43 @@ export function App() {
     }
   }, [user]);
 
+  useEffect(() => {
+    const handleLimitReached = (e: any) => {
+      setUpgradeLimitInfo(e?.detail || null);
+      setIsUpgradeModalOpen(true);
+    };
+    window.addEventListener('chatpilot:limit_reached', handleLimitReached);
+    return () => window.removeEventListener('chatpilot:limit_reached', handleLimitReached);
+  }, []);
+
+  useEffect(() => {
+    if (!user?.id) {
+      checkedTutorialForUserRef.current = null;
+      return;
+    }
+    if (checkedTutorialForUserRef.current === user.id) return;
+    checkedTutorialForUserRef.current = user.id;
+
+    api.getSettings().then((st) => {
+      if (st && !st.tutorial_completed && !st.tutorial_skipped) {
+        setIsTutorialOpen(true);
+      }
+    }).catch(() => {});
+  }, [user?.id]);
+
+  const handleTutorialFinish = async (skipped: boolean) => {
+    setIsTutorialOpen(false);
+    try {
+      const current = await api.getSettings();
+      await api.updateSettings({
+        ...(current || {}),
+        tutorial_completed: !skipped,
+        tutorial_skipped: skipped,
+        tutorial_completed_at: !skipped ? new Date().toISOString() : (current?.tutorial_completed_at || null),
+      });
+    } catch {}
+  };
+
   const checkPending = async () => {
     try {
       const data = await api.getReplies('pending');
@@ -396,8 +441,12 @@ export function App() {
         return <ActivityView />;
       case 'dataset-audit':
         return <DatasetAuditView />;
+      case 'premium':
+        return <PremiumView />;
+      case 'help-center':
+        return <HelpCenterView />;
       case 'settings':
-        return <SettingsView user={user} onLogout={handleLogout} />;
+        return <SettingsView user={user} onLogout={handleLogout} onReplayTutorial={() => setIsTutorialOpen(true)} />;
       default:
         return <OverviewView onNavigate={(tab) => setCurrentTab(tab)} />;
     }
@@ -478,6 +527,24 @@ export function App() {
         isOpen={isImporterOpen}
         onClose={() => setIsImporterOpen(false)}
         onSuccess={() => checkPending()}
+      />
+
+      <UpgradeModal
+        isOpen={isUpgradeModalOpen}
+        onClose={() => setIsUpgradeModalOpen(false)}
+        limitInfo={upgradeLimitInfo}
+        onUpgraded={() => {
+          setIsUpgradeModalOpen(false);
+          setUpgradeLimitInfo(null);
+        }}
+      />
+
+      <TutorialVideoModal
+        isOpen={isTutorialOpen}
+        mode="modal"
+        onComplete={() => handleTutorialFinish(false)}
+        onSkip={() => handleTutorialFinish(true)}
+        onClose={() => setIsTutorialOpen(false)}
       />
     </div>
   );

@@ -430,7 +430,7 @@ class ParveenExperimentService:
 
         # 7. Verify Exact Target Contact
         if not self.is_target_contact(sender_raw, sender_phone):
-            self.log_diagnostic(owner_id, "REJECTION", f"Blocked: Sender '{sender_raw}' is not target contact Parveen (9790171303).")
+            self.log_diagnostic(owner_id, "REJECTION", f"Blocked: Sender '{sender_raw}' is not target contact {TARGET_NAME} ({CANONICAL_TARGET_PHONE}).")
             return {"status": "rejected", "reason": "non_target_contact", "sender": sender_raw}
 
         # 8. Check Group Message

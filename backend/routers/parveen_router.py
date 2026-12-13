@@ -21,7 +21,7 @@ class SimulateNotificationRequest(BaseModel):
 def get_parveen_experiment_status(
     current_user: AuthenticatedUser = Depends(get_current_user),
 ):
-    """Returns the current lifecycle and one-shot state of the Parveen experiment."""
+    """Returns the current lifecycle and one-shot state of the single-contact sandbox."""
     return parveen_experiment_service.get_status(owner_id=current_user.id)
 
 
@@ -29,7 +29,7 @@ def get_parveen_experiment_status(
 def start_parveen_experiment(
     current_user: AuthenticatedUser = Depends(get_current_user),
 ):
-    """Starts or resumes the Parveen experiment."""
+    """Starts or resumes the single-contact sandbox."""
     return parveen_experiment_service.start_experiment(owner_id=current_user.id)
 
 
@@ -37,7 +37,7 @@ def start_parveen_experiment(
 def stop_parveen_experiment(
     current_user: AuthenticatedUser = Depends(get_current_user),
 ):
-    """Pauses the Parveen experiment."""
+    """Pauses the single-contact sandbox."""
     return parveen_experiment_service.stop_experiment(owner_id=current_user.id)
 
 
@@ -72,7 +72,7 @@ async def simulate_parveen_notification(
     current_user: AuthenticatedUser = Depends(get_current_user),
 ):
     """
-    Simulates or receives an incoming notification event for the Parveen experiment.
+    Simulates or receives an incoming notification event for the single-contact sandbox.
     Runs full validation, safety checks, style personalization, and one-shot enforcement.
     """
     event = req.model_dump()

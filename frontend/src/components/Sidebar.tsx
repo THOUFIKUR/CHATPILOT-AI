@@ -14,7 +14,9 @@ import {
   X,
   Radio,
   Sparkles,
-  LogOut
+  LogOut,
+  Crown,
+  HelpCircle
 } from 'lucide-react';
 
 interface SidebarProps {
@@ -47,6 +49,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
     { id: 'ai-providers', label: 'AI Providers', icon: Sliders },
     { id: 'activity', label: 'Activity Logs', icon: Clock },
     { id: 'dataset-audit', label: 'Dataset Audit', icon: Database },
+    { id: 'premium', label: 'Premium Plan', icon: Crown },
+    { id: 'help-center', label: 'Help Center', icon: HelpCircle },
     { id: 'settings', label: 'Settings', icon: Settings },
   ];
 

@@ -5,6 +5,7 @@ from pydantic import BaseModel
 from typing import Optional, List, Dict, Any
 from supabase import Client
 from auth_dependencies import AuthenticatedUser, get_current_user, get_user_supabase
+from services.quota_service import check_contact_creation_quota
 from utils.phone_utils import normalize_phone_e164, phones_match
 
 router = APIRouter(prefix="/api/contacts", tags=["contacts"])
@@ -261,6 +262,8 @@ async def create_contact(
         custom_language=data.pop("custom_language", None),
         restrictions=data.pop("restrictions", None),
     )
+
+    check_contact_creation_quota(current_user.id, db=db)
 
     res = db.table("contacts").insert(data).execute()
     if not res.data:
