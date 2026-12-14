@@ -85,7 +85,7 @@ export const DownloadAppModal: React.FC<DownloadAppModalProps> = ({ isOpen, onCl
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [isOpen, onClose]);
 
-  const handleDownload = async (
+  const handleDownload = (
     platform: PlatformKey,
     url: string,
     filename: string,
@@ -96,13 +96,6 @@ export const DownloadAppModal: React.FC<DownloadAppModalProps> = ({ isOpen, onCl
     setDownloadError(null);
 
     try {
-      const response = await fetch(url, { method: 'HEAD' });
-      if (!response.ok) {
-        throw new Error(
-          `${label} build is currently unavailable (HTTP ${response.status}). Please try again later.`
-        );
-      }
-
       const directUrl = buildDirectDownloadUrl(url, filename);
       const link = document.createElement('a');
       link.href = directUrl;
@@ -111,17 +104,16 @@ export const DownloadAppModal: React.FC<DownloadAppModalProps> = ({ isOpen, onCl
       document.body.appendChild(link);
       link.click();
       link.remove();
+
+      window.setTimeout(() => {
+        setDownloadingPlatform((current) => (current === platform ? null : current));
+      }, 1200);
     } catch (err) {
       const message =
         err instanceof Error && err.message
           ? err.message
-          : `Unable to download ${label} build. Please check your connection and try again.`;
-      setDownloadError(
-        message === 'Failed to fetch'
-          ? `Unable to reach the download server for ${label}. Please check your connection and try again.`
-          : message
-      );
-    } finally {
+          : `Unable to start ${label} download. Please try again.`;
+      setDownloadError(message);
       setDownloadingPlatform(null);
     }
   };

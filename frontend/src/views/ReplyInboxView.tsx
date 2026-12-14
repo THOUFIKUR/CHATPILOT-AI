@@ -13,7 +13,8 @@ import {
   RotateCcw,
   User
 } from 'lucide-react';
-import { api } from '../lib/api';
+import { api, isTauriWindows } from '../lib/api';
+import { sendWindowsWhatsAppReply } from '../lib/windowsCompanion';
 import { trackEvent } from '../lib/analytics';
 
 interface PolicyEvaluation {
@@ -102,10 +103,19 @@ export const ReplyInboxView: React.FC<ReplyInboxViewProps> = ({ onUpdated }) => 
       });
       // Only open WhatsApp if explicitly requested by user
       if (openWhatsApp) {
-        const bridge = (window as any).AndroidApp;
         const phone = selectedReply.phone_number;
-        if (bridge?.sendWhatsAppMessage && phone) {
-          bridge.sendWhatsAppMessage(phone, textToSend);
+        const contactName = selectedReply.contact_name;
+        if (isTauriWindows()) {
+          await sendWindowsWhatsAppReply({
+            contactName: contactName || null,
+            phone: phone || null,
+            replyText: textToSend,
+          });
+        } else {
+          const bridge = (window as any).AndroidApp;
+          if (bridge?.sendWhatsAppMessage && phone) {
+            bridge.sendWhatsAppMessage(phone, textToSend);
+          }
         }
       }
       await loadReplies();

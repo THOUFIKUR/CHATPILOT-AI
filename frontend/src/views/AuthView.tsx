@@ -20,7 +20,8 @@ import {
   Check,
   Send
 } from 'lucide-react';
-import { api } from '../lib/api';
+import { api, API_BASE } from '../lib/api';
+import { setWindowsCompanionConfig } from '../lib/windowsCompanion';
 import {
   supabase,
   getDeviceIdentifier,
@@ -343,6 +344,14 @@ export const AuthView: React.FC<AuthViewProps> = ({
 
     if (companionToken) {
       setAndroidCompanionCredentials(device.id, companionToken, normalizedUser.name);
+    }
+    if (companionToken || token) {
+      void setWindowsCompanionConfig({
+        apiBaseUrl: API_BASE,
+        deviceId: device.id,
+        deviceToken: companionToken || null,
+        accessToken: token || null,
+      });
     }
 
     const params = new URLSearchParams(window.location.search);

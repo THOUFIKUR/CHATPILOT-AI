@@ -18,7 +18,8 @@ import {
   Send,
 } from 'lucide-react';
 import { SecretIndicator } from '../components/SecretIndicator';
-import { api } from '../lib/api';
+import { api, API_BASE } from '../lib/api';
+import { setWindowsCompanionConfig } from '../lib/windowsCompanion';
 import {
   supabase,
   getDeviceIdentifier,
@@ -227,6 +228,14 @@ export const MobileWelcomeView: React.FC<MobileWelcomeViewProps> = ({
 
     if (companionToken) {
       setAndroidCompanionCredentials(device.id, companionToken, normalizedUser.name);
+    }
+    if (companionToken || accessToken) {
+      void setWindowsCompanionConfig({
+        apiBaseUrl: API_BASE,
+        deviceId: device.id,
+        deviceToken: companionToken || null,
+        accessToken: accessToken || null,
+      });
     }
 
     setPassword('');

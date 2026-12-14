@@ -1,14 +1,26 @@
 import { getFreshAccessToken } from './supabase';
 import { getAnalyticsDistinctId } from './analytics';
 
+export const isTauriDesktop = (): boolean =>
+  typeof window !== 'undefined' &&
+  ('__TAURI_INTERNALS__' in window ||
+    '__TAURI__' in window ||
+    window.location.protocol === 'tauri:' ||
+    window.location.hostname === 'tauri.localhost') &&
+  !Boolean((window as any).AndroidApp) &&
+  !navigator.userAgent.includes('Android');
+
+export const isTauriWindows = (): boolean =>
+  isTauriDesktop() &&
+  (navigator.userAgent.includes('Windows') ||
+    (navigator.platform || '').toLowerCase().includes('win'));
+
 const isNativeAndroid = typeof window !== 'undefined' && (
   Boolean((window as any).AndroidApp) ||
-  navigator.userAgent.includes('Android') ||
-  window.location.protocol === 'tauri:' ||
-  window.location.hostname === 'tauri.localhost'
+  navigator.userAgent.includes('Android')
 );
 
-const rawApiBase = isNativeAndroid
+const rawApiBase = (isNativeAndroid || isTauriDesktop())
   ? (import.meta.env.VITE_API_BASE_URL || "https://chatpilot-backend-5js6.onrender.com/api")
   : ((typeof window !== 'undefined' && (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1'))
     ? (import.meta.env.VITE_API_BASE_URL || "http://127.0.0.1:8000/api")

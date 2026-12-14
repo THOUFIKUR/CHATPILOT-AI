@@ -17,7 +17,8 @@ import { ImporterModal } from './components/ImporterModal';
 import { SecretIndicator } from './components/SecretIndicator';
 import { UpgradeModal, type QuotaLimitInfo } from './components/UpgradeModal';
 import { TutorialVideoModal } from './components/TutorialVideoModal';
-import { api } from './lib/api';
+import { api, API_BASE } from './lib/api';
+import { setWindowsCompanionConfig } from './lib/windowsCompanion';
 import {
   supabase,
   getDeviceIdentifier,
@@ -141,6 +142,15 @@ export function App() {
       const companionToken = pairRes?.companion_token || pairRes?.device_token;
       if (companionToken) {
         setAndroidCompanionCredentials(dev.id, companionToken, authedUser.name);
+      }
+      const accessToken = localStorage.getItem('chatpilot_access_token');
+      if (companionToken || accessToken) {
+        void setWindowsCompanionConfig({
+          apiBaseUrl: API_BASE,
+          deviceId: dev.id,
+          deviceToken: companionToken || null,
+          accessToken: accessToken || null,
+        });
       }
 
       resetForUserSwitch(authedUser.id);

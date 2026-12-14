@@ -16,7 +16,11 @@ import {
   PlayCircle,
   Globe
 } from 'lucide-react';
-import { api, API_BASE, fetchApi } from '../lib/api';
+import { api, API_BASE, fetchApi, isTauriWindows } from '../lib/api';
+import {
+  getWindowsAutostartEnabled,
+  setWindowsAutostartEnabled,
+} from '../lib/windowsCompanion';
 import { trackEvent } from '../lib/analytics';
 import { TutorialVideoModal } from '../components/TutorialVideoModal';
 import {
@@ -68,6 +72,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ user, onLogout, onRe
   const [saved, setSaved] = useState(false);
   const [activeDevice, setActiveDevice] = useState<any>(null);
   const [androidDiag, setAndroidDiag] = useState<any>(null);
+  const [autostartEnabled, setAutostartEnabled] = useState(false);
+  const [autostartLoading, setAutostartLoading] = useState(false);
   const [safeTestResult, setSafeTestResult] = useState<string | null>(null);
   const [testingPipeline, setTestingPipeline] = useState(false);
   const [activeModel, setActiveModel] = useState<any>({ provider_name: 'groq', model_name: 'qwen/qwen3.8-27b' });
@@ -178,6 +184,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ user, onLogout, onRe
     loadSettings();
     api.getActiveDevice().then(setActiveDevice).catch(() => {});
     refreshAndroidDiag();
+    if (isTauriWindows()) {
+      getWindowsAutostartEnabled().then(setAutostartEnabled).catch(() => {});
+    }
   }, []);
 
   const loadSettings = async () => {
@@ -201,6 +210,21 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ user, onLogout, onRe
       } catch {}
     } catch (e) {
       console.error(e);
+    }
+  };
+
+  const handleToggleAutostart = async () => {
+    if (autostartLoading) return;
+    const nextVal = !autostartEnabled;
+    setAutostartLoading(true);
+    setAutostartEnabled(nextVal);
+    try {
+      await setWindowsAutostartEnabled(nextVal);
+    } catch (e: any) {
+      setAutostartEnabled(!nextVal);
+      alert(`Failed to update Windows startup setting: ${e?.message || 'Unknown error'}`);
+    } finally {
+      setAutostartLoading(false);
     }
   };
 
@@ -426,6 +450,34 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ user, onLogout, onRe
                   </p>
                 </div>
               </div>
+
+              {isTauriWindows() && (
+                <div className="bg-white border border-[#c6c6cb]/60 rounded-2xl p-5 shadow-2xs space-y-2">
+                  <div className="flex items-center justify-between">
+                    <div>
+                      <h3 className="font-serif font-bold text-base text-[#1b1c1a]">Start with Windows</h3>
+                      <p className="font-serif text-xs text-[#46464b]">
+                        Launch ChatPilot AI automatically in the background when you sign in to Windows
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={handleToggleAutostart}
+                      disabled={autostartLoading}
+                      className={`relative inline-flex h-7 w-14 items-center rounded-full transition-colors cursor-pointer shadow-inner disabled:opacity-60 ${
+                        autostartEnabled ? 'bg-[#ac3400]' : 'bg-[#181b24]'
+                      }`}
+                      aria-label="Toggle Start with Windows"
+                    >
+                      <span
+                        className={`inline-block h-5 w-5 transform rounded-full bg-white transition-transform ${
+                          autostartEnabled ? 'translate-x-8' : 'translate-x-1'
+                        }`}
+                      />
+                    </button>
+                  </div>
+                </div>
+              )}
 
               {/* Reply Delay Card (Default: 2 seconds) */}
               <div className="bg-white border border-[#c6c6cb]/60 rounded-2xl p-5 shadow-2xs space-y-3">
