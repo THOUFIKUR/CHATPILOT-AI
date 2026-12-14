@@ -1,20 +1,39 @@
-import React, { useEffect } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   X,
   Download,
   Smartphone,
   Monitor,
-  ExternalLink,
   ShieldCheck,
+  Loader2,
+  AlertCircle,
 } from 'lucide-react';
 
-const DEFAULT_RELEASES_URL = 'https://github.com/THOUFIKUR/CHATPILOT-AI/releases/latest';
+const DEFAULT_ANDROID_DOWNLOAD_URL =
+  'https://bxtqwqarxddrnkshwezg.supabase.co/storage/v1/object/public/chatpilot-downloads/android/chatpilot-android-latest.apk';
+
+const DEFAULT_WINDOWS_DOWNLOAD_URL =
+  'https://bxtqwqarxddrnkshwezg.supabase.co/storage/v1/object/public/chatpilot-downloads/windows/chatpilot-windows-latest.exe';
 
 const ANDROID_APK_URL =
-  (import.meta.env.VITE_ANDROID_APK_URL as string | undefined)?.trim() || DEFAULT_RELEASES_URL;
+  (import.meta.env.VITE_ANDROID_DOWNLOAD_URL as string | undefined)?.trim() ||
+  DEFAULT_ANDROID_DOWNLOAD_URL;
 
 const WINDOWS_INSTALLER_URL =
-  (import.meta.env.VITE_WINDOWS_INSTALLER_URL as string | undefined)?.trim() || DEFAULT_RELEASES_URL;
+  (import.meta.env.VITE_WINDOWS_DOWNLOAD_URL as string | undefined)?.trim() ||
+  DEFAULT_WINDOWS_DOWNLOAD_URL;
+
+type PlatformKey = 'android' | 'windows';
+
+function buildDirectDownloadUrl(url: string, filename: string): string {
+  // Supabase Storage public object URLs support ?download=<filename> so browsers
+  // receive Content-Disposition: attachment even across origins.
+  if (url.includes('/storage/v1/object/') && !url.includes('download=')) {
+    const separator = url.includes('?') ? '&' : '?';
+    return `${url}${separator}download=${encodeURIComponent(filename)}`;
+  }
+  return url;
+}
 
 interface DownloadAppModalProps {
   isOpen: boolean;
@@ -48,8 +67,15 @@ export const DownloadAppButton: React.FC<DownloadAppButtonProps> = ({
 };
 
 export const DownloadAppModal: React.FC<DownloadAppModalProps> = ({ isOpen, onClose }) => {
+  const [downloadingPlatform, setDownloadingPlatform] = useState<PlatformKey | null>(null);
+  const [downloadError, setDownloadError] = useState<string | null>(null);
+
   useEffect(() => {
-    if (!isOpen) return;
+    if (!isOpen) {
+      setDownloadingPlatform(null);
+      setDownloadError(null);
+      return;
+    }
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         onClose();
@@ -58,6 +84,47 @@ export const DownloadAppModal: React.FC<DownloadAppModalProps> = ({ isOpen, onCl
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [isOpen, onClose]);
+
+  const handleDownload = async (
+    platform: PlatformKey,
+    url: string,
+    filename: string,
+    label: string
+  ) => {
+    if (downloadingPlatform) return;
+    setDownloadingPlatform(platform);
+    setDownloadError(null);
+
+    try {
+      const response = await fetch(url, { method: 'HEAD' });
+      if (!response.ok) {
+        throw new Error(
+          `${label} build is currently unavailable (HTTP ${response.status}). Please try again later.`
+        );
+      }
+
+      const directUrl = buildDirectDownloadUrl(url, filename);
+      const link = document.createElement('a');
+      link.href = directUrl;
+      link.download = filename;
+      link.rel = 'noopener noreferrer';
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+    } catch (err) {
+      const message =
+        err instanceof Error && err.message
+          ? err.message
+          : `Unable to download ${label} build. Please check your connection and try again.`;
+      setDownloadError(
+        message === 'Failed to fetch'
+          ? `Unable to reach the download server for ${label}. Please check your connection and try again.`
+          : message
+      );
+    } finally {
+      setDownloadingPlatform(null);
+    }
+  };
 
   if (!isOpen) return null;
 
@@ -130,16 +197,31 @@ export const DownloadAppModal: React.FC<DownloadAppModalProps> = ({ isOpen, onCl
                 </ul>
               </div>
 
-              <a
-                href={ANDROID_APK_URL}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="w-full inline-flex items-center justify-center gap-2 px-3.5 py-2.5 rounded-xl bg-[#ac3400] hover:bg-[#8e2b00] text-white font-mono text-xs font-bold shadow-xs active:scale-[0.98] transition"
+              <button
+                type="button"
+                onClick={() =>
+                  handleDownload(
+                    'android',
+                    ANDROID_APK_URL,
+                    'chatpilot-android-latest.apk',
+                    'Android APK'
+                  )
+                }
+                disabled={downloadingPlatform !== null}
+                className="w-full inline-flex items-center justify-center gap-2 px-3.5 py-2.5 rounded-xl bg-[#ac3400] hover:bg-[#8e2b00] disabled:opacity-60 disabled:cursor-not-allowed text-white font-mono text-xs font-bold shadow-xs active:scale-[0.98] transition cursor-pointer"
               >
-                <Download className="w-3.5 h-3.5" />
-                <span>Download APK</span>
-                <ExternalLink className="w-3 h-3 opacity-80" />
-              </a>
+                {downloadingPlatform === 'android' ? (
+                  <>
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    <span>Starting Download...</span>
+                  </>
+                ) : (
+                  <>
+                    <Download className="w-3.5 h-3.5" />
+                    <span>Download APK</span>
+                  </>
+                )}
+              </button>
             </div>
 
             {/* Windows Desktop Card */}
@@ -171,30 +253,54 @@ export const DownloadAppModal: React.FC<DownloadAppModalProps> = ({ isOpen, onCl
                 </ul>
               </div>
 
-              <a
-                href={WINDOWS_INSTALLER_URL}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="w-full inline-flex items-center justify-center gap-2 px-3.5 py-2.5 rounded-xl bg-[#1b1c1a] hover:bg-[#323330] text-white font-mono text-xs font-bold shadow-xs active:scale-[0.98] transition"
+              <button
+                type="button"
+                onClick={() =>
+                  handleDownload(
+                    'windows',
+                    WINDOWS_INSTALLER_URL,
+                    'chatpilot-windows-latest.exe',
+                    'Windows Installer'
+                  )
+                }
+                disabled={downloadingPlatform !== null}
+                className="w-full inline-flex items-center justify-center gap-2 px-3.5 py-2.5 rounded-xl bg-[#1b1c1a] hover:bg-[#323330] disabled:opacity-60 disabled:cursor-not-allowed text-white font-mono text-xs font-bold shadow-xs active:scale-[0.98] transition cursor-pointer"
               >
-                <Download className="w-3.5 h-3.5 text-[#ffb59d]" />
-                <span>Download Installer</span>
-                <ExternalLink className="w-3 h-3 opacity-80" />
-              </a>
+                {downloadingPlatform === 'windows' ? (
+                  <>
+                    <Loader2 className="w-3.5 h-3.5 text-[#ffb59d] animate-spin" />
+                    <span>Starting Download...</span>
+                  </>
+                ) : (
+                  <>
+                    <Download className="w-3.5 h-3.5 text-[#ffb59d]" />
+                    <span>Download Installer</span>
+                  </>
+                )}
+              </button>
             </div>
           </div>
 
-          <div className="pt-2 border-t border-[#c6c6cb]/50 flex items-center justify-between text-[11px] text-[#76777c]">
-            <span className="font-mono">Official GitHub Releases</span>
-            <a
-              href={DEFAULT_RELEASES_URL}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="inline-flex items-center gap-1 font-mono font-bold text-[#ac3400] hover:underline"
+          {downloadError && (
+            <div
+              role="alert"
+              className="rounded-xl bg-[#ffdad6]/60 border border-[#ba1a1a]/30 px-3.5 py-2.5 flex items-start gap-2.5 text-xs text-[#93000a]"
             >
-              <span>View all releases</span>
-              <ExternalLink className="w-3 h-3" />
-            </a>
+              <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+              <span className="flex-1">{downloadError}</span>
+              <button
+                type="button"
+                onClick={() => setDownloadError(null)}
+                className="text-[#93000a]/70 hover:text-[#93000a] transition"
+                aria-label="Dismiss download error"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          )}
+
+          <div className="pt-2 border-t border-[#c6c6cb]/50 flex items-center justify-between text-[11px] text-[#76777c]">
+            <span className="font-mono">Direct Official Builds • v0.1.0</span>
           </div>
         </div>
       </div>
