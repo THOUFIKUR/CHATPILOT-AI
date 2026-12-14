@@ -766,7 +766,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
   if (redirectingToApp) {
     const isAndroidBrowser = typeof navigator !== 'undefined' && /Android/i.test(navigator.userAgent);
     const intentUrl = redirectingToApp.startsWith('chatpilot://')
-      ? `intent://${redirectingToApp.replace(/^chatpilot:\/\//, '')}#Intent;scheme=chatpilot;package=com.chatpilot.ai.debug;end`
+      ? `intent://${redirectingToApp.replace(/^chatpilot:\/\//, '')}#Intent;scheme=chatpilot;package=com.chatpilot.ai;end`
       : redirectingToApp;
     const primaryHref = isAndroidBrowser ? intentUrl : redirectingToApp;
 
